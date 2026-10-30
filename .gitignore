@@ -22,3 +22,5 @@ DerivedData/
 .vscode/settings.json
 .idea/
 JoyaPhoneConnectionFirmware/docker/JLink_Linux_*.deb
+
+JoyaPhoneConnectionFirmware/*.sh
