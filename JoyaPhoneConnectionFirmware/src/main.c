@@ -46,7 +46,7 @@ int main(void) {
 
     ret = battery_init();
     if (ret == 0) {
-        ret = battery_monitor_start();
+        //ret = battery_monitor_start();
     }
     
     // LOG: Initialization complete

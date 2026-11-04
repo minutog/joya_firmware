@@ -158,20 +158,20 @@ static const struct bt_data ad[] = {
  * @param event_byte The 1-byte code to send.
  * @return 0 on success, or a negative error code on failure.
  */
-static int ble_send_notify(struct bt_conn * conn, uint8_t event_byte){
-	const struct bt_gatt_attr *attr;
-	int err;
+static int ble_send_notify(struct bt_conn *conn,
+                           const void *data,
+                           uint16_t len)
+{
+    const struct bt_gatt_attr *attr;
 
-	attr = bt_gatt_find_by_uuid(joya_svc.attrs,
-				    joya_svc.attr_count,
-				    &joya_tx_uuid.uuid);
-	if (!attr) {
-		return -EINVAL;
-	}
+    attr = bt_gatt_find_by_uuid(joya_svc.attrs,
+                                joya_svc.attr_count,
+                                &joya_tx_uuid.uuid);
+    if (!attr) {
+        return -EINVAL;
+    }
 
-	err = bt_gatt_notify(conn, attr, &event_byte, sizeof(event_byte));
-
-	return err;
+    return bt_gatt_notify(conn, attr, data, len);
 }
 
 
@@ -250,7 +250,7 @@ int ble_send_event_secure(uint8_t event_byte) {
         return -ENOTCONN;
     }
 
-    int ret = ble_send_notify(conn, event_byte);
+    int ret = ble_send_notify(conn, &event_byte, sizeof(event_byte));
     bt_conn_unref(conn);
     return ret;
 }
@@ -293,4 +293,23 @@ int ble_disconnect(void) {
     }
 
     return err ? err : adv_err;
+}
+
+int ble_send_battery_voltage(uint32_t voltage_mv)
+{
+    struct bt_conn *conn = get_current_conn_ref();
+    if (!conn) {
+        return -ENOTCONN;
+    }
+
+    uint8_t payload[3] = {
+        0xF0,  // Identificador de mensaje de depuración
+        (uint8_t)(voltage_mv & 0xFF),
+        (uint8_t)((voltage_mv >> 8) & 0xFF)
+    };
+
+    int ret = ble_send_notify(conn, payload, sizeof(payload));
+
+    bt_conn_unref(conn);
+    return ret;
 }

@@ -460,19 +460,10 @@ void process_event(event_type_t event) {
                 }
 
             } else if (event == EV_BATTERY_LEVEL_1) {
-                ret = ble_send_event_secure(LOW_BATTERY_LEVEL_1);
-                if (ret != 0){
-                    // LOG: Failed to send LOW_BATTERY_LEVEL_1 - continuing without sending
-                }
-            } else if (event == EV_BATTERY_LEVEL_2) {
-                ret = ble_send_event_secure(LOW_BATTERY_LEVEL_2);
-                if (ret != 0){
-                    // LOG: Failed to send LOW_BATTERY_LEVEL_2 - continuing without sending
-                }
-            } else if (event == EV_BATTERY_NORMAL) {
-                ret = ble_send_event_secure(BATTERY_NORMAL);
-                if (ret != 0){
-                    // LOG: Failed to send BATTERY_NORMAL - continuing without sending
+                int32_t voltage_mv;
+
+                if (battery_get_voltage_mv(&voltage_mv) == 0) {
+                    (void)ble_send_battery_voltage((uint32_t)voltage_mv);
                 }
             }
             break;

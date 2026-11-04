@@ -57,4 +57,6 @@ int ble_disconnect(void);
 
 int ble_start_setup_advertising_backup(void);
 
+int ble_send_battery_voltage(uint32_t voltage_mv);
+
 #endif // BLE_DRIVER_H

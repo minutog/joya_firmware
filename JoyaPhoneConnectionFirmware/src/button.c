@@ -112,7 +112,7 @@ static void click_window_work_handler(struct k_work *work)
 	} else if (count == 2) {
 		send_button_event(EV_BTN_2_PULSE);
 	} else {
-		send_button_event(EV_BTN_EMERGENCY);
+		send_button_event(EV_BATTERY_LEVEL_1);
 	}
 }
 
