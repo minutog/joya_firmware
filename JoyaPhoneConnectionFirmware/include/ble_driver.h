@@ -57,6 +57,7 @@ void ble_diagnostics_notify_for_session(uint32_t session,
 int ble_send_event_for_conn(struct bt_conn *conn, uint8_t event_byte);
 /* Only sends on the currently authenticated, subscribed connection. */
 int ble_send_event_authenticated(uint8_t event_byte);
+int ble_send_payload_authenticated(const uint8_t *data, uint16_t len);
 
 /** Notify the confirmed battery level on the change characteristic. */
 int ble_send_battery_change(uint8_t level);

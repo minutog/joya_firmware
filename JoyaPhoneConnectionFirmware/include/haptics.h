@@ -21,6 +21,7 @@
 #define DRV2605_MODE_INTERNAL_TRIGGER	0x00
 #define DRV2605_MODE_RTP				0x05
 #define DRV2605_MODE_STANDBY			0x40
+#define DRV2605_MODE_DIAGNOSTIC  0x06
 
 #define HAPTIC_RTP_OFF					0
 #define HAPTIC_RTP_MAX					127
@@ -30,7 +31,7 @@
 #define DRV2605_OD_CLAMP_2V5   			0x72
 // OD_CLAMP = V_RATED/0.02196 = 2.5/0.02196 = 113.8 approx 0x72
 
-#define HAPTIC_RTP_INTENSITY   			100
+#define HAPTIC_RTP_INTENSITY   			127
 #define DRV2605_REG_FEEDBACK_CONTROL   0x1A
 #define DRV2605_REG_CONTROL3           0x1D
 
@@ -41,10 +42,9 @@
 enum haptics_pattern {
 	HAPTICS_PATTERN_NONE = 0,
 	HAPTICS_PATTERN_SETUP_MODE,
-	HAPTICS_PATTERN_ROUTINE_START,
-	HAPTICS_PATTERN_ROUTINE_CANCEL,
-	HAPTICS_PATTERN_EMERGENCY_START,
-	HAPTICS_PATTERN_FOLLOW_ME,
+	HAPTICS_PATTERN_ROUTINE,
+	HAPTICS_PATTERN_EMERGENCY,
+	HAPTICS_PATTERN_FRIEND_MSG,
     HAPTICS_PATTERN_FRIEND_EMERGENCY,
 	HAPTICS_PATTERN_SUSPEND,
 	HAPTICS_PATTERN_FACTORY_RESET,
@@ -74,6 +74,21 @@ void haptics_set_allowed(bool allowed);
  * @return true if the haptic driver is ready, false otherwise.
  */
 bool haptics_is_ready(void);
+
+/* One-shot actuator test. Completion runs from the system workqueue. */
+typedef void (*haptics_diagnostic_callback_t)(uint32_t session, uint8_t result,
+                                               uint8_t status);
+enum {
+    HAPTICS_DIAG_OK = 0,
+    HAPTICS_DIAG_ACTUATOR = 1,
+    HAPTICS_DIAG_I2C = 2,
+    HAPTICS_DIAG_TIMEOUT = 3,
+    HAPTICS_DIAG_BUSY = 4,
+    HAPTICS_DIAG_OVER_TEMP = 5,
+};
+int haptics_diagnostic_start(uint32_t session,
+                             haptics_diagnostic_callback_t callback);
+void haptics_diagnostic_cancel(void);
 
 /**
  * @brief Play a haptic pattern.

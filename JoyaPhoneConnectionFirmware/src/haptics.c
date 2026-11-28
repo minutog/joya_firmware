@@ -46,6 +46,17 @@ static K_WORK_DELAYABLE_DEFINE(haptics_effect_work, haptics_effect_work_handler)
 static struct k_work_sync pattern_work_sync;
 static struct k_work_sync effect_work_sync;
 static uint16_t effect_poll_count;
+static void haptics_diagnostic_work_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(haptics_diagnostic_work,
+                               haptics_diagnostic_work_handler);
+static struct k_work_sync diagnostic_work_sync;
+static atomic_t diagnostic_active = ATOMIC_INIT(0);
+static bool diagnostic_started;
+static int64_t diagnostic_deadline_ms;
+static uint32_t diagnostic_session;
+static haptics_diagnostic_callback_t diagnostic_callback;
+#define HAPTICS_DIAGNOSTIC_TIMEOUT_MS 2500
+static int drv2605_wake(void);
 /*
 static const struct haptic_step pattern_setup_mode[] = {
 	{ 80,  55 },
@@ -70,28 +81,21 @@ static const struct haptic_step pattern_ack_connection[] = {
 	{ 100, 0},
 };
 
-static const struct haptic_step pattern_routine_start[] = {
-	{ 700,  HAPTIC_RTP_INTENSITY},
+static const struct haptic_step pattern_routine[] = {
+	{ 200,  HAPTIC_RTP_INTENSITY},
 	{ 100,  0   },
 };
 
-static const struct haptic_step pattern_routine_cancel[] = {
+static const struct haptic_step pattern_friend_msg[] = {
 	{ 200, HAPTIC_RTP_INTENSITY},
 	{ 100, 0  },
 	{ 200, HAPTIC_RTP_INTENSITY},
 	{ 100, 0   },
 };
 
-static const struct haptic_step pattern_emergency_start[] = {
+static const struct haptic_step pattern_emergency[] = {
 	{ 2000, HAPTIC_RTP_INTENSITY},
 	{ 100, 0 },
-};
-
-static const struct haptic_step pattern_follow_me[] = {
-	{ 200, HAPTIC_RTP_INTENSITY},
-	{ 100, 0   },
-	{ 200, HAPTIC_RTP_INTENSITY},
-	{ 100, 0   },
 };
 
 static const struct haptic_step pattern_friend_emergency[] = {
@@ -254,6 +258,94 @@ static int drv2605_idle(void)
 	return err < 0 ? err : result;
 }
 
+static int haptics_diagnostic_restore(void)
+{
+	int err = 0;
+	int ret;
+
+	if (haptic_enabled) {
+		/* Restore the normal RTP path with zero drive before standby. */
+		ret = drv2605_write_reg(DRV2605_REG_GO, 0);
+		if (ret < 0) err = ret;
+		ret = drv2605_write_reg(DRV2605_REG_MODE, DRV2605_MODE_RTP);
+		if (ret < 0 && err == 0) err = ret;
+		ret = drv2605_write_reg(DRV2605_REG_RTP_INPUT, HAPTIC_RTP_OFF);
+		if (ret < 0 && err == 0) err = ret;
+	}
+	ret = drv2605_idle();
+	return err < 0 ? err : ret;
+}
+
+static void haptics_diagnostic_finish(uint8_t result, uint8_t status)
+{
+	if (haptics_diagnostic_restore() < 0) {
+		result = HAPTICS_DIAG_I2C;
+	}
+	if (atomic_get(&diagnostic_active) && diagnostic_callback) {
+		diagnostic_callback(diagnostic_session, result, status);
+	}
+	atomic_clear(&diagnostic_active);
+	diagnostic_started = false;
+}
+
+static void haptics_diagnostic_work_handler(struct k_work *work)
+{
+	uint8_t value;
+	int err;
+
+	ARG_UNUSED(work);
+	if (!atomic_get(&diagnostic_active)) {
+		return;
+	}
+	if (!diagnostic_started) {
+		if (!haptics_ready && haptics_init() < 0) {
+			haptics_diagnostic_finish(HAPTICS_DIAG_I2C, 0xFF);
+			return;
+		}
+		err = drv2605_wake();
+		if (err < 0) {
+			haptics_diagnostic_finish(err == -EACCES ? HAPTICS_DIAG_BUSY :
+							     HAPTICS_DIAG_I2C, 0xFF);
+			return;
+		}
+		/* STATUS has read-to-clear flags; discard any older result. */
+		if (drv2605_read_reg(DRV2605_REG_STATUS, &value) < 0 ||
+		    drv2605_write_reg(DRV2605_REG_MODE,
+					   DRV2605_MODE_DIAGNOSTIC) < 0 ||
+		    drv2605_write_reg(DRV2605_REG_GO, 1) < 0) {
+			haptics_diagnostic_finish(HAPTICS_DIAG_I2C, 0xFF);
+			return;
+		}
+		diagnostic_started = true;
+		diagnostic_deadline_ms = k_uptime_get() +
+					 HAPTICS_DIAGNOSTIC_TIMEOUT_MS;
+	} else {
+		if (drv2605_read_reg(DRV2605_REG_GO, &value) < 0) {
+			haptics_diagnostic_finish(HAPTICS_DIAG_I2C, 0xFF);
+			return;
+		}
+		if ((value & 1U) == 0U) {
+			if (drv2605_read_reg(DRV2605_REG_STATUS, &value) < 0) {
+				haptics_diagnostic_finish(HAPTICS_DIAG_I2C, 0xFF);
+			} else {
+				uint8_t result = (value & (BIT(3) | BIT(0))) ?
+					HAPTICS_DIAG_ACTUATOR :
+					(value & BIT(1)) ? HAPTICS_DIAG_OVER_TEMP :
+					HAPTICS_DIAG_OK;
+				haptics_diagnostic_finish(result, value);
+			}
+			return;
+		}
+		if (k_uptime_get() >= diagnostic_deadline_ms) {
+			haptics_diagnostic_finish(HAPTICS_DIAG_TIMEOUT, 0xFF);
+			return;
+		}
+	}
+	if (k_work_reschedule(&haptics_diagnostic_work, K_MSEC(10)) < 0) {
+		haptics_diagnostic_finish(HAPTICS_DIAG_BUSY, 0xFF);
+	}
+}
+
 static int drv2605_wake(void)
 {
     int err;
@@ -345,21 +437,17 @@ static const struct haptic_step *get_pattern_steps(enum haptics_pattern pattern,
 		*step_count = ARRAY_SIZE(pattern_setup_mode);
 		return pattern_setup_mode;
 
-	case HAPTICS_PATTERN_ROUTINE_START:
-		*step_count = ARRAY_SIZE(pattern_routine_start);
-		return pattern_routine_start;
+	case HAPTICS_PATTERN_ROUTINE:
+		*step_count = ARRAY_SIZE(pattern_routine);
+		return pattern_routine;
 
-	case HAPTICS_PATTERN_ROUTINE_CANCEL:
-		*step_count = ARRAY_SIZE(pattern_routine_cancel);
-		return pattern_routine_cancel;
+	case HAPTICS_PATTERN_EMERGENCY:
+		*step_count = ARRAY_SIZE(pattern_emergency);
+		return pattern_emergency;
 
-	case HAPTICS_PATTERN_EMERGENCY_START:
-		*step_count = ARRAY_SIZE(pattern_emergency_start);
-		return pattern_emergency_start;
-
-	case HAPTICS_PATTERN_FOLLOW_ME:
-		*step_count = ARRAY_SIZE(pattern_follow_me);
-		return pattern_follow_me;
+	case HAPTICS_PATTERN_FRIEND_MSG:
+		*step_count = ARRAY_SIZE(pattern_friend_msg);
+		return pattern_friend_msg;
 
 	case HAPTICS_PATTERN_FRIEND_EMERGENCY:
 		*step_count = ARRAY_SIZE(pattern_friend_emergency);
@@ -585,6 +673,9 @@ fail:
  */
 void haptics_play_effect(enum haptics_effect effect)
 {
+	if (atomic_get(&diagnostic_active)) {
+		return;
+	}
 	haptics_test_indicator_request(atomic_get(&haptics_allowed));
 	if (!haptics_ready || !atomic_get(&haptics_allowed) || pattern_completion) {
         return;
@@ -617,6 +708,9 @@ void haptics_play_effect(enum haptics_effect effect)
 int haptics_play_with_completion(enum haptics_pattern pattern,
 				 void (*completion)(void))
 {
+	if (atomic_get(&diagnostic_active)) {
+		return -EBUSY;
+	}
 	haptics_test_indicator_request(pattern != HAPTICS_PATTERN_NONE &&
 					atomic_get(&haptics_allowed));
 	if (!haptics_ready) {
@@ -665,6 +759,7 @@ void haptics_play(enum haptics_pattern pattern)
  */
 void haptics_stop(void)
 {
+	haptics_diagnostic_cancel();
 	pattern_completion = NULL;
 	(void)k_work_cancel_delayable_sync(&haptics_pattern_work, &pattern_work_sync);
 	(void)k_work_cancel_delayable_sync(&haptics_effect_work, &effect_work_sync);
@@ -697,4 +792,42 @@ void haptics_set_allowed(bool allowed)
 bool haptics_is_ready(void)
 {
 	return haptics_ready;
+}
+
+int haptics_diagnostic_start(uint32_t session,
+			     haptics_diagnostic_callback_t callback)
+{
+	if (session == 0 || callback == NULL) {
+		return -EINVAL;
+	}
+	if (!atomic_cas(&diagnostic_active, 0, 1)) {
+		return -EBUSY;
+	}
+	if (!atomic_get(&haptics_allowed) ||
+	    active_pattern != HAPTICS_PATTERN_NONE || pattern_completion ||
+	    k_work_delayable_is_pending(&haptics_pattern_work) ||
+	    k_work_delayable_is_pending(&haptics_effect_work)) {
+		atomic_clear(&diagnostic_active);
+		return -EBUSY;
+	}
+	diagnostic_session = session;
+	diagnostic_callback = callback;
+	diagnostic_started = false;
+	if (k_work_schedule(&haptics_diagnostic_work, K_NO_WAIT) <= 0) {
+		atomic_clear(&diagnostic_active);
+		return -EBUSY;
+	}
+	return 0;
+}
+
+void haptics_diagnostic_cancel(void)
+{
+	if (!atomic_get(&diagnostic_active)) {
+		return;
+	}
+	atomic_clear(&diagnostic_active);
+	(void)k_work_cancel_delayable_sync(&haptics_diagnostic_work,
+					  &diagnostic_work_sync);
+	(void)haptics_diagnostic_restore();
+	diagnostic_started = false;
 }

@@ -8,6 +8,7 @@
 #define DIAG_INIT_SETTINGS  (1u << 2)
 #define DIAG_INIT_HAPTIC    (1u << 3)
 #define DIAG_INIT_BATTERY   (1u << 4)
+#define DIAG_HAPTIC_RESULT  0xA1
 
 typedef enum {
     DIAG_ERROR_FLASH_WRITE = 0xE1,

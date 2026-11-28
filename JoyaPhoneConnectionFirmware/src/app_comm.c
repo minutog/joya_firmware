@@ -11,25 +11,47 @@ ssize_t on_rx_write_handler(struct bt_conn *conn, const struct bt_gatt_attr *att
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
     }
 
-    if (len != 1) {
+    if (len == 0) {
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     }
 
-    uint8_t val = ((uint8_t *)buf)[0];
+    const uint8_t *data = buf;
+    uint8_t val = data[0];
 
     event_type_t ev;
-    if (val == COMMAND_STOP_EMERGENCY) {
+    if (val == COMMAND_ROUTINE_ACK) {
+        if (len != 2) {
+            return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+        }
+        if (data[1] != COMMAND_ROUTINE && data[1] != COMMAND_END_ROUTINE) {
+            return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+        }
+        ev = data[1] == COMMAND_ROUTINE ? EV_APP_ROUTINE_ACK_ON :
+                                          EV_APP_ROUTINE_ACK_OFF;
+    } else if (len != 1) {
+        return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+    } else if (val == COMMAND_STOP_EMERGENCY) {
         ev = EV_APP_STOP_EMERGENCY;
     } else if (val == COMMAND_ACK_EMERGENCY) {
         ev = EV_APP_ACK_EMERGENCY;
     } else if (val == COMMAND_FOLLOW_ME) {
         ev = EV_APP_FOLLOW_ME;
+    } else if (val == COMMAND_FRIEND_ROUTINE) {
+        ev = EV_APP_FRIEND_ROUTINE;
+    } else if (val == COMMAND_GET_ROUTINE_STATE) {
+        ev = EV_APP_GET_ROUTINE_STATE;
+    } else if (val == COMMAND_SET_ROUTINE_ON) {
+        ev = EV_APP_SET_ROUTINE_ON;
+    } else if (val == COMMAND_SET_ROUTINE_OFF) {
+        ev = EV_APP_SET_ROUTINE_OFF;
     } else if (val == COMMAND_FRIEND_EMERGENCY) {
         ev = EV_APP_FRIEND_EMERGENCY;
     } else if (val == COMMAND_OTA_ENABLE) {
         ev = EV_APP_OTA_ENABLE;
     } else if (val == COMMAND_OTA_DISABLE) {
         ev = EV_APP_OTA_DISABLE;
+    } else if (val == COMMAND_HAPTIC_DIAGNOSTIC) {
+        ev = EV_APP_HAPTIC_DIAGNOSTIC;
     } else {
         return len;
     }

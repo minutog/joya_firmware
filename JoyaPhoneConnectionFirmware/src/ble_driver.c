@@ -467,10 +467,11 @@ static const struct bt_data ad[] = {
 
 /**
  * @brief Sends a command notification to the mobile app.
- * @param event_byte The 1-byte code to send.
+ * @param data Payload to send.
+ * @param len Payload length.
  * @return 0 on success, or a negative error code on failure.
  */
-static int ble_send_notify(struct bt_conn * conn, uint8_t event_byte){
+static int ble_send_notify(struct bt_conn *conn, const uint8_t *data, uint16_t len){
 	const struct bt_gatt_attr *attr;
 	int err;
 
@@ -481,7 +482,7 @@ static int ble_send_notify(struct bt_conn * conn, uint8_t event_byte){
 		return -EINVAL;
 	}
 
-	err = bt_gatt_notify(conn, attr, &event_byte, sizeof(event_byte));
+	err = bt_gatt_notify(conn, attr, data, len);
 
 	return err;
 }
@@ -670,7 +671,7 @@ int ble_send_event_for_conn(struct bt_conn *conn, uint8_t event_byte)
     if (!send_conn) {
         return -ENOTCONN;
     }
-    int ret = ble_send_notify(send_conn, event_byte);
+    int ret = ble_send_notify(send_conn, &event_byte, sizeof(event_byte));
     if (ret < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }
@@ -680,11 +681,16 @@ int ble_send_event_for_conn(struct bt_conn *conn, uint8_t event_byte)
 
 int ble_send_event_authenticated(uint8_t event_byte)
 {
+    return ble_send_payload_authenticated(&event_byte, sizeof(event_byte));
+}
+
+int ble_send_payload_authenticated(const uint8_t *data, uint16_t len)
+{
     struct bt_conn *conn = get_authenticated_conn_ref();
     if (!conn) {
         return -ENOTCONN;
     }
-    int ret = ble_send_notify(conn, event_byte);
+    int ret = ble_send_notify(conn, data, len);
     if (ret < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }

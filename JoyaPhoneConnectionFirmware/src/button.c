@@ -119,16 +119,6 @@ static void debounce_work_handler(struct k_work *work)
 		return;
 	}
 
-	if (press_time_ms >= BUTTON_ROUTINE_CANCEL_HOLD_MS) {
-		(void)k_work_cancel_delayable(&click_window_work);
-		atomic_set(&pulse_count, 0);
-
-		send_button_event(EV_BTN_LONG_PRESS);
-
-		return;
-	}
-
-
 	atomic_inc(&pulse_count);
 
 	(void)k_work_reschedule(&click_window_work,
