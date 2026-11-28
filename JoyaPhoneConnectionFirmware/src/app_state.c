@@ -46,6 +46,7 @@ static bool boot_battery_seen;
 static bool boot_reconnect_pending;
 static bool auth_ack_pending;
 static routine_delivery_t routine;
+static bool routine_loaded;
 static int64_t critical_window_deadline_ms;
 static int battery_level = -1;
 
@@ -136,7 +137,7 @@ static void enter_unpaired_idle(void)
     (void)k_work_cancel_delayable(&advertising_restart_work);
     (void)k_work_cancel_delayable(&auth_delivery_retry_work);
     auth_ack_pending = false;
-    routine_delivery_rearm(&routine);
+    routine_delivery_disconnect(&routine);
     k_work_cancel_delayable(&connection_timeout_work);
     (void)k_work_cancel_delayable(&critical_window_work);
     critical_window_open = false;
@@ -257,18 +258,13 @@ static void schedule_auth_delivery_retry(int ret)
     }
 }
 
-static uint8_t current_routine_command(void)
+static void send_pending_routine_event(void)
 {
-    return routine.state == ROUTINE_ON ? COMMAND_ROUTINE : COMMAND_END_ROUTINE;
-}
-
-static void send_current_routine_state(void)
-{
-    if (!routine.awaiting_ack || current_state != STATE_AUTHENTICATED ||
+    if (!routine.pending || current_state != STATE_AUTHENTICATED ||
         auth_ack_pending || is_in_emergency()) {
         return;
     }
-    int ret = ble_send_event_authenticated(current_routine_command());
+    int ret = ble_send_event_authenticated(COMMAND_ROUTINE);
     if (ret == 0) {
         routine_delivery_sent(&routine);
         (void)k_work_reschedule(&auth_delivery_retry_work,
@@ -278,7 +274,7 @@ static void send_current_routine_state(void)
     }
 }
 
-static void send_state_after_auth(void)
+static void send_pending_after_auth(void)
 {
     if (is_in_emergency()) {
         if (emergency_phase_needs_notification(storage_get_emergency_phase())) {
@@ -287,7 +283,7 @@ static void send_state_after_auth(void)
         }
         return;
     }
-    send_current_routine_state();
+    send_pending_routine_event();
 }
 
 static void handle_routine_button(void)
@@ -295,13 +291,17 @@ static void handle_routine_button(void)
     if (is_app_id_empty() || is_in_emergency()) {
         return;
     }
-    if (!auth_ack_pending) {
-        (void)k_work_cancel_delayable(&auth_delivery_retry_work);
-    }
-    routine_delivery_toggle(&routine);
+    bool new_event = routine_delivery_press(&routine);
     play_routine_haptic();
+    if (!new_event) return;
+    if (storage_save_pending_routine_event(true) != 0) {
+        diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
+    }
     if (current_state == STATE_AUTHENTICATED) {
-        send_current_routine_state();
+        if (!auth_ack_pending) {
+            (void)k_work_cancel_delayable(&auth_delivery_retry_work);
+        }
+        send_pending_routine_event();
     }
 }
 
@@ -423,6 +423,11 @@ void fsm_thread_loop(void) {
 void process_event(const app_event_t *entry) {
     event_type_t event = entry->type;
     int ret;
+
+    if (!routine_loaded) {
+        routine.pending = storage_get_pending_routine_event();
+        routine_loaded = true;
+    }
 
     if (reboot_pending) {
         return;
@@ -547,7 +552,7 @@ void process_event(const app_event_t *entry) {
                 return;
             }
         }
-        send_state_after_auth();
+    send_pending_after_auth();
         return;
     }
 
@@ -560,9 +565,9 @@ void process_event(const app_event_t *entry) {
                     return;
                 }
                 auth_ack_pending = false;
-                send_state_after_auth();
+                send_pending_after_auth();
             } else {
-                send_current_routine_state();
+                send_pending_routine_event();
             }
         }
         return;
@@ -646,7 +651,7 @@ void process_event(const app_event_t *entry) {
 
     if (event == EV_BLE_CONNECTED) {
         auth_ack_pending = false;
-        routine_delivery_rearm(&routine);
+        routine_delivery_disconnect(&routine);
         boot_reconnect_pending = false;
         (void)k_work_cancel_delayable(&advertising_restart_work);
         (void)ble_set_ibeacon_mode(BLE_IBEACON_OFF);
@@ -679,7 +684,7 @@ void process_event(const app_event_t *entry) {
         haptics_diagnostic_cancel();
         (void)k_work_cancel_delayable(&auth_delivery_retry_work);
         auth_ack_pending = false;
-        routine_delivery_rearm(&routine);
+        routine_delivery_disconnect(&routine);
         if (critical_window_open) {
             current_state = is_app_id_empty() ? STATE_SETUP_MODE :
                                                 STATE_BONDED_DISCONNECTED;
@@ -812,61 +817,25 @@ void process_event(const app_event_t *entry) {
         return;
     }
 
-    if (event == EV_APP_GET_ROUTINE_STATE) {
-        if (current_state != STATE_AUTHENTICATED ||
-            !ble_is_authenticated_conn(entry->conn)) {
-            return;
-        }
-        if (is_in_emergency()) {
-            if (emergency_phase_needs_notification(storage_get_emergency_phase()) &&
-                !emergency_restart_alerts()) {
-                return;
+    if (event == EV_APP_BATTERY_DIAGNOSTIC) {
+        if (current_state == STATE_AUTHENTICATED &&
+            ble_is_authenticated_conn(entry->conn)) {
+            int32_t voltage_mv;
+            if (battery_get_voltage_mv(&voltage_mv) == 0) {
+                (void)ble_send_battery_measurement(voltage_mv);
             }
-            (void)ble_send_event_authenticated(current_routine_command());
-            return; /* Explicit query; no routine repeat during emergency. */
-        }
-        if (!auth_ack_pending) {
-            (void)k_work_cancel_delayable(&auth_delivery_retry_work);
-        }
-        routine_delivery_rearm(&routine);
-        send_current_routine_state();
-        return;
-    }
-
-    if (event == EV_APP_ROUTINE_ACK_ON || event == EV_APP_ROUTINE_ACK_OFF) {
-        if (current_state != STATE_AUTHENTICATED ||
-            !ble_is_authenticated_conn(entry->conn)) {
-            return;
-        }
-        uint8_t confirmed = event == EV_APP_ROUTINE_ACK_ON ?
-                            COMMAND_ROUTINE : COMMAND_END_ROUTINE;
-        if (routine_delivery_ack(&routine, confirmed,
-                                 current_routine_command(),
-                                 is_in_emergency()) &&
-            !auth_ack_pending) {
-            (void)k_work_cancel_delayable(&auth_delivery_retry_work);
         }
         return;
     }
 
-    if (event == EV_APP_SET_ROUTINE_ON || event == EV_APP_SET_ROUTINE_OFF) {
-        if (current_state != STATE_AUTHENTICATED || auth_ack_pending ||
-            !ble_is_authenticated_conn(entry->conn) ||
-            is_in_emergency() || ota_access_is_update_active()) {
-            return;
-        }
-        uint8_t command = event == EV_APP_SET_ROUTINE_ON ?
-                          COMMAND_SET_ROUTINE_ON : COMMAND_SET_ROUTINE_OFF;
-        routine_state_t requested = event == EV_APP_SET_ROUTINE_ON ?
-                                    ROUTINE_ON : ROUTINE_OFF;
-        (void)k_work_cancel_delayable(&auth_delivery_retry_work);
-        routine_delivery_set(&routine, requested, false);
-        const uint8_t response[] = {COMMAND_ACK, command};
-        ret = ble_send_payload_authenticated(response, sizeof(response));
-        if (ret == 0) {
-            routine_delivery_set(&routine, requested, true);
-        } else {
-            schedule_auth_delivery_retry(ret);
+    if (event == EV_APP_ROUTINE_ACK) {
+        if (current_state == STATE_AUTHENTICATED &&
+            ble_is_authenticated_conn(entry->conn) && !is_in_emergency() &&
+            !auth_ack_pending && routine_delivery_ack(&routine)) {
+            (void)k_work_cancel_delayable(&auth_delivery_retry_work);
+            if (storage_save_pending_routine_event(false) != 0) {
+                diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
+            }
         }
         return;
     }
@@ -882,8 +851,8 @@ void process_event(const app_event_t *entry) {
             haptics_play(HAPTICS_PATTERN_EMERGENCY);
             return; /* The same alert is already awaiting its ACK. */
         }
-        routine.state = ROUTINE_OFF;
-        routine_delivery_rearm(&routine);
+        routine_delivery_clear(&routine);
+        (void)storage_save_pending_routine_event(false);
         if (suspended_idle && battery_level != 2) {
             suspended_idle = false;
         }
@@ -1005,7 +974,8 @@ void process_event(const app_event_t *entry) {
                 // LOG: Stop emergency event received
                 emergency_stop_alerts();
                 (void)k_work_cancel_delayable(&auth_delivery_retry_work);
-                routine_delivery_rearm(&routine);
+                routine_delivery_clear(&routine);
+                (void)storage_save_pending_routine_event(false);
                 ret = storage_save_emergency_phase(
                     emergency_phase_transition(storage_get_emergency_phase(),
                                                EMERGENCY_STOP));
@@ -1015,11 +985,6 @@ void process_event(const app_event_t *entry) {
                 ret = ble_send_event_authenticated(COMMAND_ACK);
                 if(ret != 0){
                     // LOG: Failed to send ACK - continuing without sending
-                    if (routine.awaiting_ack) {
-                        schedule_auth_delivery_retry(ret);
-                    }
-                } else {
-                    send_current_routine_state();
                 }
                 return;
 
@@ -1119,7 +1084,7 @@ void process_event(const app_event_t *entry) {
                     if (!ble_mark_authenticated_conn(entry->conn)) {
                         return;
                     }
-                    routine_delivery_rearm(&routine);
+                    routine_delivery_disconnect(&routine);
                     // It is safe to send because it is already authenticated
                     ret = ble_send_event_for_conn(entry->conn, COMMAND_ACK);
                     auth_ack_pending = ret != 0;
@@ -1131,7 +1096,7 @@ void process_event(const app_event_t *entry) {
                     }
                     haptics_play(HAPTICS_PATTERN_ACK_CONNECTION);
                     if (ret == 0) {
-                        send_state_after_auth();
+                        send_pending_after_auth();
                     }
                     notify_current_battery_level();
                     return;
@@ -1148,7 +1113,7 @@ void process_event(const app_event_t *entry) {
                         if (!ble_mark_authenticated_conn(entry->conn)) {
                             return;
                         }
-                        routine_delivery_rearm(&routine);
+                        routine_delivery_disconnect(&routine);
                         ret = ble_send_event_for_conn(entry->conn, COMMAND_ACK);
                         auth_ack_pending = ret != 0;
                         if (ret != 0) {
@@ -1158,7 +1123,7 @@ void process_event(const app_event_t *entry) {
                             // LOG: Failed to send ACK - continuing without sending
                         }
                         if (ret == 0) {
-                            send_state_after_auth();
+                            send_pending_after_auth();
                         }
                         notify_current_battery_level();
                         //haptics_play(HAPTICS_PATTERN_ACK_CONNECTION);

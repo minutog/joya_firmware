@@ -3,6 +3,9 @@
 
 uint8_t joya_app_id[SIZE_APP_ID] = {0};
 static emergency_phase_t joya_emergency_phase = EMERGENCY_NONE;
+static bool pending_routine_event;
+static bool pending_routine_dirty;
+static uint8_t pending_routine_owner[SIZE_APP_ID];
 
 static bool storage_persistent_available = false;
 
@@ -77,6 +80,23 @@ static int app_settings_set(const char *name, size_t len, settings_read_cb read_
         return 0;
     }
 
+    if (settings_name_steq(name, "routine_event", &next) && !next) {
+        if (len == 1) {
+            uint8_t clear;
+            rc = read_cb(cb_arg, &clear, 1);
+            if (rc != 1 || clear != 0) return -EINVAL;
+            pending_routine_event = false;
+            return 0;
+        }
+        if (len != 1 + SIZE_APP_ID) return -EINVAL;
+        uint8_t record[1 + SIZE_APP_ID];
+        rc = read_cb(cb_arg, record, sizeof(record));
+        if (rc != sizeof(record) || record[0] != 0xA2) return -EINVAL;
+        pending_routine_event = true;
+        memcpy(pending_routine_owner, record + 1, SIZE_APP_ID);
+        return 0;
+    }
+
     // Evaluate DEVICE NAME
     if (settings_name_steq(name, "name", &next) && !next) {
 
@@ -141,6 +161,9 @@ int storage_init(void)
 
     memset(joya_app_id, 0, SIZE_APP_ID);
     joya_emergency_phase = EMERGENCY_NONE;
+    pending_routine_event = false;
+    pending_routine_dirty = false;
+    memset(pending_routine_owner, 0, SIZE_APP_ID);
     strcpy(joya_name, JOYA_ADV_NAME_DEFAULT);
 
     int err = settings_subsys_init();
@@ -160,12 +183,21 @@ int storage_init(void)
          */
         memset(joya_app_id, 0, SIZE_APP_ID);
         joya_emergency_phase = EMERGENCY_NONE;
+        pending_routine_event = false;
+        pending_routine_dirty = false;
         strcpy(joya_name, JOYA_ADV_NAME_DEFAULT);
 
         return err;
     }
 
     storage_persistent_available = true;
+    if (memcmp(pending_routine_owner, joya_app_id, SIZE_APP_ID) != 0 ||
+        is_app_id_empty() || is_in_emergency()) {
+        if (pending_routine_event && is_in_emergency()) {
+            pending_routine_dirty = true;
+        }
+        pending_routine_event = false;
+    }
 
     return 0;
 }
@@ -202,6 +234,33 @@ int storage_save_app_id(const uint8_t* new_app_id) {
         return 1;
     }
 
+    return 0;
+}
+
+bool storage_get_pending_routine_event(void)
+{
+    return pending_routine_event;
+}
+
+int storage_save_pending_routine_event(bool pending)
+{
+    if (pending == pending_routine_event && !pending_routine_dirty) return 0;
+    pending_routine_event = pending;
+    if (pending) memcpy(pending_routine_owner, joya_app_id, SIZE_APP_ID);
+    if (!storage_persistent_available) return 1;
+    uint8_t record[1 + SIZE_APP_ID] = {0};
+    size_t len = 1;
+    if (pending) {
+        record[0] = 0xA2;
+        memcpy(record + 1, joya_app_id, SIZE_APP_ID);
+        len = sizeof(record);
+    }
+    if (settings_save_one("joya/routine_event", record, len) != 0) {
+        pending_routine_dirty = true;
+        diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
+        return 1;
+    }
+    pending_routine_dirty = false;
     return 0;
 }
 
@@ -272,6 +331,8 @@ int storage_factory_reset(void)
      */
     memset(joya_app_id, 0, sizeof(joya_app_id));
     joya_emergency_phase = EMERGENCY_NONE;
+    pending_routine_event = false;
+    pending_routine_dirty = false;
     strcpy(joya_name, JOYA_ADV_NAME_DEFAULT);
 
     if (!storage_persistent_available) {
@@ -287,6 +348,7 @@ int storage_factory_reset(void)
     if (settings_delete("joya/routine") != 0) {
         result = 1;
     }
+    if (settings_delete("joya/routine_event") != 0) result = 1;
 
     if (settings_delete("joya/app_id") != 0) {
         result = 1;

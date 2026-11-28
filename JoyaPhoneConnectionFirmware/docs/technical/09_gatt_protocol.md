@@ -1,3 +1,19 @@
+> **Protocolo de rutina vigente (2026-11-28).** Las descripciones históricas de rutina ON/OFF, `0x03`, `0x47`, `0x48` y consulta de rutina por `0x73` que aparecen más abajo corresponden a versiones anteriores y no describen el firmware actual. La especificación vigente se resume aquí; el resto del documento conserva información de otros subsistemas.
+
+## Evento de rutina vigente
+
+| Dirección | Byte | Semántica |
+|---|---|---|
+| Joya → app, TX | `0x02` | Una pulsación de rutina; la app decide y conserva su estado ON/OFF. |
+| App → Joya, RX | `0x46` | ACK de rutina, exactamente un byte, desde la conexión autenticada. |
+| App → Joya, RX | `0x73` | Solicitud de medición de batería; Joya responde por la característica BATTERY_MEASUREMENT. |
+
+Cada pulsación válida fuera de emergencia vibra con el patrón de rutina. El primer evento pendiente se notifica inmediatamente si hay sesión autenticada; sin ACK, se retransmite `0x02` cada 5 s. Un fallo local de `bt_gatt_notify()` conserva el pendiente y se reintenta. Una desconexión conserva el pendiente para enviarlo tras reconexión y autenticación. El pendiente se guarda en `joya/routine_event` (`0xA2` y APP_ID propietario); se borra al recibir el ACK o al iniciar una emergencia. La clave antigua `joya/routine` se ignora durante el arranque.
+
+Solo existe un slot. Una pulsación adicional mientras hay un evento sin ACK mantiene el mismo evento pendiente y produce el patrón háptico, sin crear otra notificación nueva. Las retransmisiones son duplicados de ese evento. La app debe tratar los duplicados de forma idempotente. Con un ACK de un byte, no se puede distinguir un ACK tardío de un evento anterior después de haber confirmado aquel e iniciado uno nuevo en la misma conexión. Tampoco se pueden representar varias pulsaciones simultáneamente pendientes.
+
+Los comandos `0x03`, `0x47` y `0x48` ya no forman parte del protocolo vigente. `0x46` con parámetros se rechaza con error ATT de longitud; `0x46` sin evento pendiente se ignora.
+
 # 9. Especificación Completa del Protocolo de Comunicación GATT
 
 > **Propósito y alcance**: Este capítulo constituye la **especificación normativa y autónoma de interoperabilidad BLE/GATT** entre el firmware de la pulsera Joya (verificado sobre el commit `c1128e5d0c0d6f98be0a580d287c0926ca27f01f`, **Zephyr RTOS 4.2.0**, SoC **nRF52832-QFAA**) y las aplicaciones cliente móviles (iOS / Android) o consolas de diagnóstico/OTA. Documenta todos los servicios estáticos y dinámicos, características, descriptores CCC, códigos de error ATT, formatos binarios, reglas síncronas y asíncronas de validación, semántica de confirmación y garantías de entrega.

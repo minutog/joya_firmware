@@ -1,3 +1,5 @@
+> Nota de versión: la rutina actual se transmite exclusivamente como evento `0x02`, con ACK `0x46` y reintentos cada 5 s. El estado ON/OFF pertenece a la app. Las menciones posteriores a `0x03` y ausencia de ACK son históricas.
+
 # Joya connection iBeacon
 
 Joya emits the connection iBeacon alongside connectable advertising when an

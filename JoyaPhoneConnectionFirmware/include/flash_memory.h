@@ -41,6 +41,10 @@ int storage_factory_reset(void);
 int storage_save_emergency_phase(emergency_phase_t phase);
 emergency_phase_t storage_get_emergency_phase(void);
 
+/** One unconfirmed routine button event, owned by the registered APP_ID. */
+bool storage_get_pending_routine_event(void);
+int storage_save_pending_routine_event(bool pending);
+
 /**
  * @brief Check whether emergency mode is active.
  * @return true if emergency mode is active, false otherwise.

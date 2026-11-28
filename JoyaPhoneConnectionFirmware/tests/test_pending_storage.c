@@ -35,6 +35,7 @@ static fake_setting_t settings[] = {
     {.key = "joya/app_id"},
     {.key = "joya/emergency"},
     {.key = "joya/routine"},
+    {.key = "joya/routine_event"},
     {.key = "joya/name"},
 };
 static int writes;
@@ -141,6 +142,13 @@ int main(void)
     assert(!is_in_emergency());
     assert(legacy->valid); /* STOP does not rewrite the obsolete record. */
 
+    assert(storage_save_pending_routine_event(true) == 0);
+    assert(storage_get_pending_routine_event());
+    assert(storage_init() == 0);
+    assert(storage_get_pending_routine_event());
+    assert(storage_save_pending_routine_event(false) == 0);
+    assert(storage_init() == 0);
+    assert(!storage_get_pending_routine_event());
     assert(storage_factory_reset() == 0);
     assert(!legacy->valid);
     assert(storage_init() == 0);
