@@ -1,6 +1,6 @@
 # 20c. Referencia Exhaustiva de Código: Periféricos, Persistencia, Watchdog y Recuperación Fatal
 
-> **Alcance del documento**: Parte **20c** de la [Sección 20 — Referencia Exhaustiva del Código Fuente](../20_code_reference.md), auditada directamente sobre el snapshot canónico `c1128e5d0c0d6f98be0a580d287c0926ca27f01f` del repositorio `JoyaPhoneConnectionFirmware`. Cubre línea por línea y función por función (públicas e internas `static`) los subsistemas de botón físico, actuación háptica e indicador de prueba, monitoreo SAADC de batería, persistencia sobre `Settings`/`NVS`, supervisor de watchdog hardware, manejadores de fallos fatales y pruebas unitarias nativas en host.
+> **Alcance del documento**: Parte **20c** de la [Sección 20 — Referencia Exhaustiva del Código Fuente](../20_code_reference.md), auditada directamente sobre la versión actual **`v2.4.0`** (commit `5eedca4`) del repositorio `JoyaPhoneConnectionFirmware`. Cubre línea por línea y función por función (públicas e internas `static`) los subsistemas de botón físico, actuación háptica e indicador de prueba, monitoreo SAADC de batería, persistencia sobre `Settings`/`NVS`, supervisor de watchdog hardware, manejadores de fallos fatales y pruebas unitarias nativas en host.
 >
 > **Referencias cruzadas**: Para el núcleo de arranque, FSM, protocolo de comandos y diagnóstico consulte [20a_core_fsm_comm.md](20a_core_fsm_comm.md); para el driver BLE, política iBeacon y subsistema OTA consulte [20b_ble_ota.md](20b_ble_ota.md). El diseño sistémico de cada dominio se detalla en [11_button.md](../11_button.md), [13_haptic_system.md](../13_haptic_system.md), [14_battery_power.md](../14_battery_power.md), [15_flash_persistence.md](../15_flash_persistence.md) y [18_error_handling.md](../18_error_handling.md).
 
@@ -66,8 +66,8 @@ flowchart TD
 
 ### 1.1 Ficha Integral del Módulo
 
-- **Archivos**: [`include/button.h`](../../../include/button.h) (líneas 1–32) y [`src/button.c`](../../../src/button.c) (líneas 1–200).
-- **1. Responsabilidad**: Adquisición del único botón físico de usuaria mediante interrupción `GPIOTE` en ambos flancos, filtrado antirrebote por software (`50 ms`), medición de duración de pulsación sostenida (`0,5 s`, `5 s`, `15 s`), conteo atómico de clics cortos en ventana deslizante (`900 ms`) y traducción a eventos discretos `EV_BTN_*` hacia la cola de la FSM.
+- **Archivos**: [`include/button.h`](../../../include/button.h) (líneas 1–31) y [`src/button.c`](../../../src/button.c) (líneas 1–190).
+- **1. Responsabilidad**: Adquisición del único botón físico de usuaria mediante interrupción `GPIOTE` en ambos flancos, filtrado antirrebote por software (`50 ms`), medición de duración de pulsación sostenida (`5 s`, `15 s`), conteo atómico de clics cortos (`< 5000 ms`) en ventana deslizante (`900 ms`) y traducción a eventos discretos `EV_BTN_*` hacia la cola de la FSM.
 - **2. Dependencias**:
   - Headers en [`include/button.h`](../../../include/button.h#L4-L8): `<stdint.h>`, `<zephyr/kernel.h>`, `<zephyr/device.h>`, `<zephyr/drivers/gpio.h>`, [`"app_state.h"`](../../../include/app_state.h).
   - Headers adicionales en [`src/button.c`](../../../src/button.c#L1-L7): `<errno.h>`, `<stdbool.h>`, `<zephyr/sys/atomic.h>`.
@@ -82,18 +82,17 @@ flowchart TD
 | `button` | [`src/button.c:9-10`](../../../src/button.c#L9-L10) | `static const struct gpio_dt_spec` | `.rodata` | Descriptor inmutable de puerto `&gpio0`, pin (`13` en PCB Joya) y flags (`GPIO_PULL_UP \| GPIO_ACTIVE_LOW`). |
 | `button_cb_data` | [`src/button.c:12`](../../../src/button.c#L12) | `static struct gpio_callback` | `.bss` | Nodo intrusivo registrado en la lista de callbacks de `&gpio0`. |
 | `debounce_work` | [`src/button.c:14`](../../../src/button.c#L14) | `static struct k_work_delayable` (`48 B`) | `.bss` | Temporizador antirrebote reprogramado a `DEBOUNTE_TIME_MS` (`50 ms`) tras cada flanco físico. |
-| `click_window_work` | [`src/button.c:15`](../../../src/button.c#L15) | `static struct k_work_delayable` (`48 B`) | `.bss` | Ventana de agrupación multiclic (`900 ms`) tras soltar una pulsación corta (`< 500 ms`). |
+| `click_window_work` | [`src/button.c:15`](../../../src/button.c#L15) | `static struct k_work_delayable` (`48 B`) | `.bss` | Ventana de agrupación multiclic (`900 ms`) tras soltar una pulsación corta (`< 5000 ms`). |
 | `factory_hold_work` | [`src/button.c:16`](../../../src/button.c#L16) | `static struct k_work_delayable` (`48 B`) | `.bss` | Temporizador de umbral de restablecimiento de fábrica (`15000 ms`) mientras el botón sigue presionado. |
 | `press_start_ms` | [`src/button.c:21`](../../../src/button.c#L21) | `static uint32_t` | `.bss` | Marca temporal `k_uptime_get_32()` del instante en que se validó el flanco de presión estable. |
-| `pulse_count` | [`src/button.c:22`](../../../src/button.c#L22) | `static atomic_t` | `.bss` | Contador atómico de pulsaciones cortas (`< 500 ms`) acumuladas en la ráfaga activa. |
+| `pulse_count` | [`src/button.c:22`](../../../src/button.c#L22) | `static atomic_t` | `.bss` | Contador atómico de pulsaciones cortas (`< 5000 ms`) acumuladas en la ráfaga activa. |
 | `last_stable_pressed` | [`src/button.c:24`](../../../src/button.c#L24) | `static bool` | `.bss` | Último nivel lógico estable observado (`true` = activo/presionado). Inicializado al estado real del pin en `button_init()`. |
 | `press_active` | [`src/button.c:25`](../../../src/button.c#L25) | `static bool` | `.bss` | Indica si existe una pulsación válida iniciada después de `button_init()` pendiente de liberación. Ignora liberaciones de pulsaciones ya activas durante el boot. |
 | `factory_threshold_sent` | [`src/button.c:26`](../../../src/button.c#L26) | `static bool` | `.bss` | Evita emitir `EV_BTN_FACTORY_THRESHOLD` dos veces (en `factory_hold_work_handler` y al soltar en `debounce_work_handler`). |
 
-- **Macros y constantes ([`include/button.h:12-16`](../../../include/button.h#L12-L16))**:
+- **Macros y constantes ([`include/button.h:12-15`](../../../include/button.h#L12-L15))**:
   - `DEBOUNTE_TIME_MS = 50` *(nota de auditoría: errata tipográfica en el identificador `DEBOUNTE` en lugar de `DEBOUNCE`, conservada consistente entre `.h` y `.c`)*.
-  - `CLICK_WINDOW_MS = 900`: ventana inter-clic tras cada liberación corta.
-  - `BUTTON_ROUTINE_CANCEL_HOLD_MS = 500`: umbral mínimo para pulsación media (`EV_BTN_LONG_PRESS`, `[500, 4999] ms`).
+  - `CLICK_WINDOW_MS = 900`: ventana inter-clic tras cada liberación `< 5000 ms`.
   - `BUTTON_SUSPEND_HOLD_MS = 5000`: umbral mínimo para solicitud de suspensión (`EV_BTN_SUSPEND_REQUEST`, `[5000, 14999] ms` al soltar).
   - `BUTTON_FACTORY_RESET_HOLD_MS = 15000`: umbral para disparo anticipado de `EV_BTN_FACTORY_THRESHOLD` (en retención) y `EV_BTN_FACTORY_RESET` (al soltar).
 - **15–17. Recursos, Concurrencia y Temporización**:
@@ -103,11 +102,11 @@ flowchart TD
 - **18–21. Hardware, Flash, Eventos y BLE**:
   - **Hardware**: Usa `GPIO0` y un canal de evento/puerto `GPIOTE` en `GPIO_INT_EDGE_BOTH`. Como el pin tiene `GPIO_ACTIVE_LOW`, `gpio_pin_get_dt(&button)` invierte la polaridad física y devuelve `1` cuando el pin está a `0 V` (botón pulsado) y `0` cuando el pull-up interno (~13 kΩ) lo mantiene a `VDD`. Consumo estático en reposo: `~0 uA` (entrada CMOS en alto); durante pulsación sostenida: $I = V_{\text{DD}} / R_{\text{pullup}} \approx 3{,}0\,\text{V} / 13\,\text{k}\Omega \approx 230\,\mu\text{A}$.
   - **Flash / BLE**: Sin acceso directo a Flash ni a la pila BLE.
-  - **Eventos emitidos**: `EV_BTN_1_PULSE`, `EV_BTN_2_PULSE`, `EV_BTN_EMERGENCY`, `EV_BTN_LONG_PRESS`, `EV_BTN_SUSPEND_REQUEST`, `EV_BTN_FACTORY_THRESHOLD`, `EV_BTN_FACTORY_RESET`.
+  - **Eventos emitidos**: `EV_BTN_1_PULSE`, `EV_BTN_2_PULSE`, `EV_BTN_EMERGENCY`, `EV_BTN_SUSPEND_REQUEST`, `EV_BTN_FACTORY_THRESHOLD`, `EV_BTN_FACTORY_RESET`.
 
 ### 1.2 Referencia Función por Función (`src/button.c`)
 
-#### `button_init` — [`src/button.c:157-200`](../../../src/button.c#L157-L200) (prototipo en [`include/button.h:22`](../../../include/button.h#L22))
+#### `button_init` — [`src/button.c:147-190`](../../../src/button.c#L147-L190) (prototipo en [`include/button.h:21`](../../../include/button.h#L21))
 - **Firma**: `int button_init(void)`
 - **5–7. Parámetros, Retorno y Errores**:
   - Sin parámetros (`void`).
@@ -128,7 +127,7 @@ flowchart TD
 - **Firma**: `static void send_button_event(event_type_t event)`
 - **Comportamiento**: Envoltorio mínimo que invoca `(void)add_event(event)` hacia [`src/app_state.c:335`](../../../src/app_state.c#L335). Si `event_queue` (20 slots) está llena, `add_event` reporta `DIAG_ERROR_EVENT_QUEUE_FULL` (`0xE3`) y descarta el evento sin bloquear `k_sys_work_q`. Contexto: `k_sys_work_q`. **(a) Implementado**.
 
-#### `debounce_work_handler` — [`src/button.c:65-136`](../../../src/button.c#L65-L136) (`static`)
+#### `debounce_work_handler` — [`src/button.c:65-126`](../../../src/button.c#L65-L126) (`static`)
 - **Firma**: `static void debounce_work_handler(struct k_work *work)`
 - **Algoritmo paso a paso**:
   1. Captura `now_ms = k_uptime_get_32()` (línea 69) y lee `pressed_raw = gpio_pin_get_dt(&button)` (línea 71; aborta si `< 0`).
@@ -139,14 +138,13 @@ flowchart TD
      - Marca `press_active = true`, `factory_threshold_sent = false`.
      - Programa `factory_hold_work` a `15000 ms` (`BUTTON_FACTORY_RESET_HOLD_MS`).
      - Si `atomic_get(&pulse_count) > 0`, cancela `click_window_work` (`k_work_cancel_delayable`) para evitar que la ventana multiclic expire mientras la usuaria mantiene el dedo abajo en el 2.º o 3.er clic (líneas 91–93).
-  5. **Rama de liberación (`!pressed`, líneas 98–135)**:
+  5. **Rama de liberación (`!pressed`, líneas 98–126)**:
      - Si `!press_active`, retorna inmediatamente (descarta liberación de botón retenido desde antes del boot).
      - Limpia `press_active = false`, cancela `factory_hold_work` y calcula `press_time_ms = now_ms - press_start_ms`.
      - **Árbol de clasificación por duración**:
        - `press_time_ms >= 15000 || factory_threshold_sent` (línea 106): cancela `click_window_work`, pone `pulse_count = 0`, emite `EV_BTN_FACTORY_THRESHOLD` si aún no se había emitido (caso de carrera exacta en el borde de `15000 ms`), y emite `EV_BTN_FACTORY_RESET`.
        - `5000 <= press_time_ms < 15000` (línea 115): cancela `click_window_work`, anula cualquier clic corto previo (`atomic_set(&pulse_count, 0)`) y emite `EV_BTN_SUSPEND_REQUEST`.
-       - `500 <= press_time_ms < 5000` (línea 122): cancela `click_window_work`, anula `pulse_count = 0` y emite `EV_BTN_LONG_PRESS` (fin/cancelación de rutina).
-       - `press_time_ms < 500` (líneas 132–135): incrementa `atomic_inc(&pulse_count)` y reprograma `click_window_work` a `CLICK_WINDOW_MS` (`900 ms`).
+       - `press_time_ms < 5000` (líneas 122–125): incrementa `atomic_inc(&pulse_count)` y reprograma `click_window_work` a `CLICK_WINDOW_MS` (`900 ms`).
 - **Contexto**: `k_sys_work_q`. **(a) Implementado**.
 
 #### `factory_hold_work_handler` — [`src/button.c:33-52`](../../../src/button.c#L33-L52) (`static`)
@@ -168,41 +166,40 @@ flowchart TD
 
 ### 2.1 Ficha Integral del Módulo
 
-- **Archivos**: [`include/haptics.h`](../../../include/haptics.h) (líneas 1–94) y [`src/haptics.c`](../../../src/haptics.c) (líneas 1–700).
-- **1. Responsabilidad**: Gestión integral del controlador háptico Texas Instruments `DRV2605` / `DRV2605L` sobre `I2C0` (`TWIM0`) y su llave de alimentación/habilitación GPIO (`P0.07`), proveyendo: (i) secuenciador asíncrono de patrones RTP (*Real-Time Playback*) multipaso con soporte de callback de finalización, (ii) disparador de efectos pregrabados de librería ROM con sondeo acotado del bit `GO`, (iii) compuerta atómica de política energética (`haptics_allowed`), y (iv) suspensión/reanudación dinámica de bajo consumo (`PM_DEVICE_ACTION_SUSPEND` / `RESUME`) del periférico `TWIM0`.
+- **Archivos**: [`include/haptics.h`](../../../include/haptics.h) (líneas 1–109) y [`src/haptics.c`](../../../src/haptics.c) (líneas 1–833).
+- **1. Responsabilidad**: Gestión integral del controlador háptico Texas Instruments `DRV2605` / `DRV2605L` sobre `I2C0` (`TWIM0`) y su llave de alimentación/habilitación GPIO (`P0.07`), proveyendo: (i) secuenciador asíncrono de patrones RTP (*Real-Time Playback*) multipaso con soporte de callback de finalización, (ii) autodiagnóstico bajo demanda del actuador (`DRV2605_MODE_DIAGNOSTIC = 0x06`, `0xA1 RR SS`), (iii) disparador de efectos pregrabados de librería ROM con sondeo acotado del bit `GO`, (iv) compuerta atómica de política energética (`haptics_allowed`), y (v) suspensión/reanudación dinámica de bajo consumo (`PM_DEVICE_ACTION_SUSPEND` / `RESUME`) del periférico `TWIM0`.
 - **2. Dependencias**:
   - Headers: `<zephyr/device.h>`, `<zephyr/drivers/gpio.h>`, `<zephyr/drivers/i2c.h>`, `<zephyr/kernel.h>`, `<errno.h>`, `<zephyr/pm/device.h>`, `<zephyr/sys/atomic.h>`, [`"haptics_test_indicator.h"`](../../../include/haptics_test_indicator.h), [`"diagnostics.h"`](../../../include/diagnostics.h).
   - Guardas de preprocesador ([`src/haptics.c:9-15`](../../../src/haptics.c#L9-L15)): aborta compilación con `#error` si no existe `/zephyr,user` o carece de `haptic_en_gpios`.
   - Nodos DTS: `haptic_en` (`/zephyr,user/haptic_en_gpios` → `P0.07`, `GPIO_ACTIVE_HIGH`) y `haptic_i2c` (`&i2c0` → `SDA = P0.08`, `SCL = P0.06`, `100 kHz`).
-- **3. API pública**: `haptics_init`, `haptics_stop`, `haptics_set_allowed`, `haptics_is_ready`, `haptics_play`, `haptics_play_with_completion`, `haptics_play_effect`.
-- **4. Funciones internas (`static`)**: `drv2605_write_reg`, `drv2605_read_reg`, `drv2605_probe_addr`, `drv2605_set_rtp`, `haptics_i2c_suspend`, `haptics_i2c_resume`, `drv2605_idle`, `drv2605_wake`, `drv2605_play_effect`, `get_pattern_steps`, `get_next_step`, `haptics_pattern_work_handler`, `haptics_effect_work_handler`, y la función huérfana `nbm_bypass_init`.
-- **Registros, Constantes y Tipos en [`include/haptics.h:10-57`](../../../include/haptics.h#L10-L57)**:
+- **3. API pública**: `haptics_init`, `haptics_stop`, `haptics_set_allowed`, `haptics_is_ready`, `haptics_diagnostic_start`, `haptics_diagnostic_cancel`, `haptics_play`, `haptics_play_with_completion`, `haptics_play_effect`.
+- **4. Funciones internas (`static`)**: `drv2605_write_reg`, `drv2605_read_reg`, `drv2605_probe_addr`, `drv2605_set_rtp`, `haptics_i2c_suspend`, `haptics_i2c_resume`, `drv2605_idle`, `haptics_diagnostic_restore`, `haptics_diagnostic_finish`, `haptics_diagnostic_work_handler`, `drv2605_wake`, `drv2605_play_effect`, `get_pattern_steps`, `get_next_step`, `haptics_pattern_work_handler`, `haptics_effect_work_handler`, y la función huérfana `nbm_bypass_init`.
+- **Registros, Constantes y Tipos en [`include/haptics.h:10-88`](../../../include/haptics.h#L10-L88)**:
   - Direcciones I2C sondeadas: `DRV2605_I2C_ADDR_LOW = 0x5A` (estándar TI DRV2605) y `DRV2605_I2C_ADDR_HIGH = 0x5B` (fallback).
-  - Registros: `STATUS (0x00)`, `MODE (0x01)`, `RTP_INPUT (0x02)`, `LIBRARY (0x03)`, `WAVESEQ1 (0x04)`, `WAVESEQ2 (0x05)`, `GO (0x0C)`, `OD_CLAMP (0x17)`, `FEEDBACK_CONTROL (0x1A)`, `CONTROL3 (0x1D)`.
+  - Registros: `STATUS (0x00)`, `MODE (0x01)`, `RTP_INPUT (0x02)`, `LIBRARY (0x03)`, `WAVESEQ1 (0x04)`, `WAVESEQ2 (0x05)`, `GO (0x0C)`, `OD_CLAMP (0x17)`, `FEEDBACK_CONTROL (0x1A)`, `CONTROL3 (0x1D)`; modos `INTERNAL_TRIGGER (0x00)`, `RTP (0x05)`, `DIAGNOSTIC (0x06)` y `STANDBY (0x40)`.
   - Configuración física del motor ERM:
     - `DRV2605_OD_CLAMP_2V5 = 0x72` (`114` decimal): limita la tensión pico en lazo abierto según la ecuación del datasheet del DRV2605 para ERM open-loop:
       $$V_{\text{ERM\_clamp}} = \text{OD\_CLAMP} \times 0{,}02196\,\text{V} = 114 \times 0{,}02196\,\text{V} \approx 2{,}503\,\text{V}$$
-    - `HAPTIC_RTP_INTENSITY = 100` sobre `HAPTIC_RTP_MAX = 127` (`~78,7 %` de escala completa firmada `0..127` porque `DATA_FORMAT_RTP = 0`), produciendo una tensión efectiva media de excitación de $\approx 2{,}503 \times (100/127) \approx 1{,}97\,\text{V}$ durante los pasos activos y `HAPTIC_RTP_OFF = 0` durante las pausas.
+    - `HAPTIC_RTP_INTENSITY = 127` (`100 %` de escala completa firmada `0..127` con `DATA_FORMAT_RTP = 0`), aplicando el techo completo de $\approx 2{,}50\,\text{V}$ durante los pasos activos y `HAPTIC_RTP_OFF = 0` durante las pausas.
     - `DRV2605_N_ERM_LRA = BIT(7)` (puesto a `0` = modo ERM), `DRV2605_ERM_OPEN_LOOP = BIT(5)` (puesto a `1` = ERM en lazo abierto), `DRV2605_DATA_FORMAT_RTP = BIT(3)` (puesto a `0` = RTP con signo `[-128..127]`).
-  - `enum haptics_effect` ([`include/haptics.h:54-57`](../../../include/haptics.h#L54-L57)): `HAPTICS_EFFECT_AUTH = 0x01` (*Strong Click 100%* en ROM Library A), `HAPTICS_EFFECT_RESET = 0x2F` (*Buzz 1 100%*). **(d) Nota de auditoría**: aunque `haptics_play_effect()` y todo su motor están completamente implementados, **ningún archivo en `src/` invoca `haptics_play_effect()`** en el commit `c1128e5`; toda la retroalimentación activa de la aplicación utiliza patrones RTP mediante `haptics_play()` / `haptics_play_with_completion()`.
+  - `enum haptics_effect` ([`include/haptics.h:54-57`](../../../include/haptics.h#L54-L57)): `HAPTICS_EFFECT_AUTH = 0x01`, `HAPTICS_EFFECT_RESET = 0x2F`. **(d) Nota de auditoría**: `haptics_play_effect()` no tiene invocadores activos en `src/` en `v2.4.0`.
 
-- **Catálogo de Patrones RTP en `.rodata` ([`src/haptics.c:59-128`](../../../src/haptics.c#L59-L128))**:
+- **Catálogo de Patrones RTP en `.rodata` ([`src/haptics.c:70-132`](../../../src/haptics.c#L70-L132))**:
 
 | Enum `haptics_pattern` | Arreglo `static const` | Secuencia `(ms, amp)` | Pasos | Duración total | Eventos / contextos de uso |
 |---|---|---|---|---|---|
 | `HAPTICS_PATTERN_NONE` (`0`) | — | — | `0` | `0 ms` | Detención explícita (`-EINVAL` tras `haptics_stop()`). |
-| `HAPTICS_PATTERN_SETUP_MODE` (`1`) | `pattern_setup_mode` | `(700,100), (100,0)` *(líneas 50–56 conservan comentada una rampa previa de `540 ms`)* | `2` | `800 ms` | Entrada manual por `EV_BTN_2_PULSE` a `STATE_SETUP_MODE` o reintento en `STATE_BONDED_DISCONNECTED`. |
-| `HAPTICS_PATTERN_ROUTINE_START` (`2`) | `pattern_routine_start` | `(700,100), (100,0)` | `2` | `800 ms` | `EV_BTN_1_PULSE` (`COMMAND_ROUTINE`). |
-| `HAPTICS_PATTERN_ROUTINE_CANCEL` (`3`) | `pattern_routine_cancel` | `2 × [(200,100), (100,0)]` | `4` | `600 ms` | `EV_BTN_LONG_PRESS` (`COMMAND_END_ROUTINE`). |
-| `HAPTICS_PATTERN_EMERGENCY_START` (`4`) | `pattern_emergency_start` | `(2000,100), (100,0)` | `2` | `2.100 ms` | `EV_BTN_EMERGENCY` y reconexión autenticada con `EMERGENCY_PENDING_ACK`. |
-| `HAPTICS_PATTERN_FOLLOW_ME` (`5`) | `pattern_follow_me` | `2 × [(200,100), (100,0)]` | `4` | `600 ms` | `EV_APP_FOLLOW_ME` durante emergencia activa. |
-| `HAPTICS_PATTERN_FRIEND_EMERGENCY` (`6`) | `pattern_friend_emergency` | `(200,100),(100,0),(200,100),(350,0)` × 2 + `(200,100),(100,0)` × 2 | `12` | `2.300 ms` | `EV_APP_FRIEND_EMERGENCY` en `STATE_AUTHENTICATED` sin emergencia propia. |
-| `HAPTICS_PATTERN_SUSPEND` (`7`) | `pattern_suspend` | `(200,100),(100,0),(700,100),(100,0),(200,100),(100,0)` | `6` | `1.400 ms` | `EV_BTN_SUSPEND_REQUEST` (con `suspend_pattern_finished`). |
-| `HAPTICS_PATTERN_FACTORY_RESET` (`8`) | `pattern_factory_reset` | `3 × [(200,100), (100,0)]` | `6` | `900 ms` | `EV_BTN_FACTORY_THRESHOLD` a los 15 s (con `factory_pattern_finished`). |
-| `HAPTICS_PATTERN_ACK_CONNECTION` (`9`) | `pattern_ack_connection` | `3 × [(200,100), (100,0)]` | `6` | `900 ms` | Autenticación exitosa de `APP_ID` (nuevo o coincidente). |
+| `HAPTICS_PATTERN_SETUP_MODE` (`1`) | `pattern_setup_mode` | `(700,127), (100,0)` | `2` | `800 ms` | Entrada manual por `EV_BTN_2_PULSE` a `STATE_SETUP_MODE` o reintento en `STATE_BONDED_DISCONNECTED`. |
+| `HAPTICS_PATTERN_ROUTINE` (`2`) | `pattern_routine` | `(200,127), (100,0)` | `2` | `300 ms` | `EV_BTN_1_PULSE` (`COMMAND_ROUTINE`). |
+| `HAPTICS_PATTERN_EMERGENCY` (`3`) | `pattern_emergency` | `(2000,127), (100,0)` | `2` | `2.100 ms` | `EV_BTN_EMERGENCY` y reconexión autenticada con `EMERGENCY_PENDING_ACK`. |
+| `HAPTICS_PATTERN_FRIEND_MSG` (`4`) | `pattern_friend_msg` | `2 × [(200,127), (100,0)]` | `4` | `600 ms` | `EV_APP_FOLLOW_ME` (`0x43`) en emergencia y `EV_APP_FRIEND_ROUTINE` (`0x45`). |
+| `HAPTICS_PATTERN_FRIEND_EMERGENCY` (`5`) | `pattern_friend_emergency` | `(200,127),(100,0),(200,127),(350,0)` × 2 + `(200,127),(100,0)` × 2 | `12` | `2.300 ms` | `EV_APP_FRIEND_EMERGENCY` (`0x44`) en `STATE_AUTHENTICATED` sin emergencia propia. |
+| `HAPTICS_PATTERN_SUSPEND` (`6`) | `pattern_suspend` | `(200,127),(100,0),(700,127),(100,0),(200,127),(100,0)` | `6` | `1.400 ms` | `EV_BTN_SUSPEND_REQUEST` (con `suspend_pattern_finished`). |
+| `HAPTICS_PATTERN_FACTORY_RESET` (`7`) | `pattern_factory_reset` | `3 × [(200,127), (100,0)]` | `6` | `900 ms` | `EV_BTN_FACTORY_THRESHOLD` a los 15 s (con `factory_pattern_finished`). |
+| `HAPTICS_PATTERN_ACK_CONNECTION` (`8`) | `pattern_ack_connection` | `3 × [(200,127), (100,0)]` | `6` | `900 ms` | Provisión inicial exitosa de un nuevo `APP_ID` (en reconexión está silenciado). |
 
-- **11–12. Variables estáticas de estado ([`src/haptics.c:33-48, 199`](../../../src/haptics.c#L33-L48))**:
-  - `drv2605_addr` (`uint16_t`), `haptics_ready` (`bool`), `haptic_enabled` (`bool`), `i2c_suspended` (`bool`, línea 199), `haptics_allowed` (`atomic_t`, inicializado en `0` = bloqueado hasta que `battery_init` mida `> 3000 mV` o la FSM confirme `battery_level == 0`), `active_pattern` (`enum haptics_pattern`), `active_step_index` (`size_t`), `pattern_completion` (`void (*)(void)`), `haptics_pattern_work` (`k_work_delayable`, `48 B` en `datas`), `haptics_effect_work` (`k_work_delayable`, `48 B` en `datas`), `pattern_work_sync` (`k_work_sync`, `40 B` en `bss`), `effect_work_sync` (`k_work_sync`, `40 B` en `bss`), `effect_poll_count` (`uint16_t`).
+- **11–12. Variables estáticas de estado ([`src/haptics.c:33-58, 203`](../../../src/haptics.c#L33-L58))**:
+  - `drv2605_addr` (`uint16_t`), `haptics_ready` (`bool`), `haptic_enabled` (`bool`), `i2c_suspended` (`bool`, línea 203), `haptics_allowed` (`atomic_t`, inicializado en `0` = bloqueado hasta que `battery_init` mida `> 3500 mV` o la FSM confirme `battery_level == 0`), `active_pattern`, `active_step_index`, `pattern_completion`, `haptics_pattern_work`, `haptics_effect_work`, `haptics_diagnostic_work`, `pattern_work_sync`, `effect_work_sync`, `diagnostic_work_sync`, `effect_poll_count`, `diagnostic_active` (`atomic_t`), `diagnostic_started`, `diagnostic_deadline_ms`, `diagnostic_session` y `diagnostic_callback`.
 - **16. Concurrencia y restricción crítica de contexto**:
   - `haptics_play*`, `haptics_stop`, `haptics_set_allowed` y `haptics_play_effect` son llamadas desde `fsm_thread_id` (prioridad `5` preemptiva), mientras que `haptics_pattern_work_handler` y `haptics_effect_work_handler` corren en `k_sys_work_q` (prioridad `-1` cooperativa).
   - La sincronización entre ambos hilos se realiza mediante `k_work_cancel_delayable_sync(..., &pattern_work_sync)` y `&effect_work_sync`. **PRECONDICIÓN CRÍTICA**: como `k_work_cancel_delayable_sync` espera bloqueando hasta que termine cualquier ejecución en curso del work item en `k_sys_work_q`, **jamás debe llamarse `haptics_stop()`, `haptics_play*()` ni `haptics_set_allowed(false)` desde dentro de `k_sys_work_q`** (ni desde el callback `completion()`), pues provocaría un interbloqueo (*deadlock*) de `k_sys_work_q` consigo mismo. Por eso `suspend_pattern_finished` y `factory_pattern_finished` en [`src/app_state.c:65-73`](../../../src/app_state.c#L65-L73) solo encolan un evento en `event_queue`.
@@ -293,10 +290,11 @@ flowchart TD
 - **Firma**: `void haptics_play_effect(enum haptics_effect effect)`
 - **Comportamiento**: Notifica al indicador de prueba; aborta si `!haptics_ready || !atomic_get(&haptics_allowed) || pattern_completion` (respeta también patrones con callback activo); cancela síncronamente ambos works; ejecuta `drv2605_wake()`, `drv2605_play_effect((uint8_t)effect)` y agenda `haptics_effect_work` a `10 ms` con `effect_poll_count = 0`. **(a) Implementado / (d) Sin llamadores actuales en `src/`**.
 
-#### `haptics_stop`, `haptics_set_allowed` y `haptics_is_ready` — [`src/haptics.c:666-700`](../../../src/haptics.c#L666-L700)
-- `void haptics_stop(void)`: Anula `pattern_completion = NULL`, cancela síncronamente `haptics_pattern_work` y `haptics_effect_work`, y llama a `drv2605_idle()` (o fuerza `P0.07 = 0` si `haptic_enabled` quedó encendido tras un fallo parcial de init).
-- `void haptics_set_allowed(bool allowed)`: Guarda localmente `void (*completion)(void) = pattern_completion` **antes** de actualizar `atomic_set(&haptics_allowed, allowed)`. Si `!allowed` (p. ej. caída de batería a Nivel 1 o Nivel 2 en pleno gesto de suspensión o factory reset), detiene el motor con `haptics_stop()` e **invoca inmediatamente `completion()`** (líneas 687–689) para garantizar que la FSM reciba `EV_HAPTICS_SUSPEND_DONE` / `EV_HAPTICS_FACTORY_DONE` y no quede atascada esperando una vibración abortada por batería baja.
-- `bool haptics_is_ready(void)`: Retorna `haptics_ready`. **(a) Implementado**.
+#### `haptics_stop`, `haptics_set_allowed`, `haptics_is_ready`, `haptics_diagnostic_start` y `haptics_diagnostic_cancel` — [`src/haptics.c:261-347, 760-833`](../../../src/haptics.c#L760-L833)
+- `void haptics_stop(void)`: Invoca primero `haptics_diagnostic_cancel()`, anula `pattern_completion = NULL`, cancela síncronamente `haptics_pattern_work` y `haptics_effect_work`, y llama a `drv2605_idle()` (o fuerza `P0.07 = 0` si `haptic_enabled` quedó encendido tras un fallo parcial de init).
+- `void haptics_set_allowed(bool allowed)`: Guarda localmente `void (*completion)(void) = pattern_completion` **antes** de actualizar `atomic_set(&haptics_allowed, allowed)`. Si `!allowed` (p. ej. caída de batería a Nivel 1 o Nivel 2 en pleno gesto de suspensión o factory reset), detiene el motor con `haptics_stop()` (cancelando también cualquier diagnóstico háptico activo) e **invoca inmediatamente `completion()`** (líneas 782–784) para garantizar que la FSM reciba `EV_HAPTICS_SUSPEND_DONE` / `EV_HAPTICS_FACTORY_DONE`.
+- `bool haptics_is_ready(void)`: Retorna `haptics_ready`. **(a) Implementado / (d) Sin llamadores externos**.
+- `int haptics_diagnostic_start(uint32_t session, haptics_diagnostic_callback_t callback)` y `void haptics_diagnostic_cancel(void)` (junto con `haptics_diagnostic_work_handler`, `haptics_diagnostic_restore` y `haptics_diagnostic_finish`): Adquiere atómicamente `diagnostic_active` (`atomic_cas`), verifica que `haptics_allowed == 1` y que no haya patrón/efecto activo (`-EBUSY` si no), y agenda `haptics_diagnostic_work` en `k_sys_work_q`. En la primera pasada despierta al `DRV2605` (reintentando `haptics_init()` si `haptics_ready == false`), limpia flags read-to-clear leyendo `STATUS (0x00)`, escribe `MODE = DRV2605_MODE_DIAGNOSTIC (0x06)` y `GO = 1`, y fija `diagnostic_deadline_ms = +2500 ms`. Luego sondea `GO` cada `10 ms`: al bajar `GO == 0`, lee `STATUS` clasificando `HAPTICS_DIAG_ACTUATOR` (`BIT(3) | BIT(0)`), `HAPTICS_DIAG_OVER_TEMP` (`BIT(1)`) o `HAPTICS_DIAG_OK` (`0`), restaura modo `RTP` con `0` drive + `drv2605_idle()` (`haptics_diagnostic_restore()`) e invoca `diagnostic_callback(session, result, status)`. Si se cancela por desconexión, emergencia o `haptics_stop()`, `haptics_diagnostic_cancel()` limpia `diagnostic_active`, cancela síncronamente `haptics_diagnostic_work` y restaura el chip sin emitir callback. **(a) Implementado**.
 
 ---
 
@@ -320,42 +318,42 @@ flowchart TD
 
 ### 4.1 Ficha Integral del Módulo
 
-- **Archivos**: [`include/battery.h`](../../../include/battery.h) (líneas 1–36) y [`src/battery.c`](../../../src/battery.c) (líneas 1–385).
-- **1. Responsabilidad**: Adquisición analógica de la tensión `VBAT` mediante el periférico `SAADC` del `nRF52832` (`AIN7` / `P0.31`) a través de un divisor resistivo externo (`120 kΩ / 82 kΩ`), reconstrucción aritmética redondeada en milivoltios, clasificación con histéresis direccional ascendente (`+50 mV`), filtrado antirrebote estadístico mediante ventana de **6 muestras con mayoría calificada acumulada de 5 votos**, publicación de cambios de nivel confirmados (`EV_BATTERY_NORMAL`, `EV_BATTERY_LEVEL_1`, `EV_BATTERY_LEVEL_2`) hacia la FSM y telemetría periódica en mV sobre GATT (`BATTERY_MEASUREMENT`).
+- **Archivos**: [`include/battery.h`](../../../include/battery.h) (líneas 1–40) y [`src/battery.c`](../../../src/battery.c) (líneas 1–385).
+- **1. Responsabilidad**: Adquisición analógica de la tensión `VBAT` mediante el periférico `SAADC` del `nRF52832` (`AIN7` / `P0.31`) a través de un divisor resistivo externo (`120 kΩ / 82 kΩ`), reconstrucción aritmética redondeada en milivoltios, clasificación con histéresis direccional ascendente (`+50 mV`), filtrado antirrebote estadístico mediante ventana de **6 muestras con mayoría calificada acumulada de 5 votos**, publicación de cambios de nivel confirmados (`EV_BATTERY_NORMAL`, `EV_BATTERY_LEVEL_1`, `EV_BATTERY_LEVEL_2`) hacia la FSM y telemetría periódica o bajo demanda (`0x73`) en mV sobre GATT (`BATTERY_MEASUREMENT`).
 - **2. Dependencias**:
   - Headers: `<stdint.h>`, `<errno.h>`, `<string.h>`, `<zephyr/device.h>`, `<zephyr/drivers/adc.h>`, `<zephyr/kernel.h>`, `<zephyr/sys/atomic.h>`, [`"app_state.h"`](../../../include/app_state.h), [`"ble_driver.h"`](../../../include/ble_driver.h), [`"haptics.h"`](../../../include/haptics.h).
   - Devicetree: `ADC_DT_SPEC_GET_BY_NAME(DT_PATH(zephyr_user), battery)` → `&adc` canal `0`: `NRF_SAADC_AIN7` (`P0.31`), `ADC_REF_INTERNAL` (`0,6 V`), `ADC_GAIN_1_3` (fondo de escala en pin $= 0{,}6\,\text{V} / (1/3) = 1{,}8\,\text{V}$), resolución `12 bits` (`0..4095`), tiempo de adquisición `40 us` (`TACQ = 40 us`, apto para impedancia equivalente de fuente $R_{\text{eq}} = 120\,\text{k}\Omega \parallel 82\,\text{k}\Omega \approx 48{,}71\,\text{k}\Omega$).
-- **Constantes y Umbrales ([`include/battery.h:6-16`](../../../include/battery.h#L6-L16) y [`src/battery.c:15-16`](../../../src/battery.c#L15-L16))**:
+- **Constantes y Umbrales ([`include/battery.h:6-20`](../../../include/battery.h#L6-L20) y [`src/battery.c:15-16`](../../../src/battery.c#L15-L16))**:
   - `BATTERY_MONITOR_INTERVAL_MS = 60000` (`60 s` en régimen estacionario).
   - `BATTERY_VERIFY_INTERVAL_MS = 10000` (`10 s` entre las 6 muestras de verificación ante sospecha de cambio de nivel).
   - `BATTERY_VERIFY_SAMPLES = 6`, `BATTERY_VERIFY_MIN_VOTES = 5` (mayoría 5/6).
   - `BATTERY_RECHECK_INTERVAL_MS = 1000` (`1 s` entre muestras para `battery_request_recheck()`).
-  - `BATTERY_LEVEL_1_MV = 3000` *(con comentario `//3500` en línea 12)* y `BATTERY_LEVEL_2_MV = 2900` *(con comentario `//3400` en línea 13)*, `BATTERY_HYSTERESIS_MV = 50`.
-  - **Nota crítica de auditoría**: Documentación histórica (`otros/docs/MANUAL_FIRMWARE.md`) citaba `3500 mV` y `3400 mV`, pero el binario compilado aplica **`3000 mV` (Nivel 1)** y **`2900 mV` (Nivel 2)**, con recuperación ascendente en **`> 3050 mV`** y **`> 2950 mV`** respectivamente.
+  - `BATTERY_LEVEL_1_MV = 3500` *(con comentario `//3000` en línea 13; `3000`/`2900` comentados en L16–17)* y `BATTERY_LEVEL_2_MV = 3400` *(con comentario `//2900` en línea 14)*, `BATTERY_HYSTERESIS_MV = 50`.
+  - **Umbrales efectivos en `v2.4.0`**: el binario compilado aplica **`3500 mV` (Nivel 1)** y **`3400 mV` (Nivel 2)**, con recuperación ascendente en **`> 3550 mV`** y **`> 3450 mV`** respectivamente.
   - Factor del divisor resistivo (`BATTERY_R_TOP_KOHM = 120`, `BATTERY_R_BOTTOM_KOHM = 82`):
     $$V_{\text{BAT\_max\_ADC}} = 1800\,\text{mV} \times \frac{120 + 82}{82} \approx 4434\,\text{mV}$$
-    cubriendo sin saturación todo el rango Li-Po / Li-Ion (`2,50 V .. 4,20 V`, e incluso `4,35 V` HV) y monedas `CR2032` (`2,0 V .. 3,3 V`). **(e) Pendiente de esquemático externo**: si el divisor `120 kΩ + 82 kΩ = 202 kΩ` está conectado permanentemente entre `VBAT` y `GND` sin MOSFET de corte, drena de forma continua $I_{\text{div}} = V_{\text{BAT}} / 202\,\text{k}\Omega \approx 18{,}3\,\mu\text{A}$ a `3,7 V` (`~14,9 uA` a `3,0 V`).
+    cubriendo sin saturación todo el rango Li-Po / Li-Ion (`2,50 V .. 4,20 V`, e incluso `4,35 V` HV) y monedas `CR2032` (`2,0 V .. 3,3 V`). **(e) Pendiente de esquemático externo**: si el divisor `120 kΩ + 82 kΩ = 202 kΩ` está conectado permanentemente entre `VBAT` y `GND` sin MOSFET de corte, drena de forma continua $I_{\text{div}} = V_{\text{BAT}} / 202\,\text{k}\Omega \approx 18{,}3\,\mu\text{A}$ a `3,7 V`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> UNKNOWN: Arranque (confirmed_level = -1)
-    UNKNOWN --> NORMAL: 5/6 muestras > 3000 mV (EV_BATTERY_NORMAL)
+    UNKNOWN --> NORMAL: 5/6 muestras > 3500 mV (EV_BATTERY_NORMAL)
     UNKNOWN --> LEVEL_1: 5/6 muestras en L1+L2 y <5 en L2 (EV_BATTERY_LEVEL_1)
-    UNKNOWN --> LEVEL_2: 5/6 muestras <= 2900 mV (EV_BATTERY_LEVEL_2)
+    UNKNOWN --> LEVEL_2: 5/6 muestras <= 3400 mV (EV_BATTERY_LEVEL_2)
 
-    NORMAL --> LEVEL_1: 5/6 muestras <= 3000 mV (y <5 <= 2900 mV)
-    NORMAL --> LEVEL_2: 5/6 muestras <= 2900 mV
+    NORMAL --> LEVEL_1: 5/6 muestras <= 3500 mV (y <5 <= 3400 mV)
+    NORMAL --> LEVEL_2: 5/6 muestras <= 3400 mV
 
-    LEVEL_1 --> LEVEL_2: 5/6 muestras <= 2900 mV
-    LEVEL_1 --> NORMAL: 5/6 muestras > 3050 mV (+50 mV histeresis)
+    LEVEL_1 --> LEVEL_2: 5/6 muestras <= 3400 mV
+    LEVEL_1 --> NORMAL: 5/6 muestras > 3550 mV (+50 mV histeresis)
 
-    LEVEL_2 --> LEVEL_1: 5/6 muestras > 2950 mV (N+L1 >= 5, N < 5)
-    LEVEL_2 --> NORMAL: 5/6 muestras > 3050 mV (N >= 5)
+    LEVEL_2 --> LEVEL_1: 5/6 muestras > 3450 mV (N+L1 >= 5, N < 5)
+    LEVEL_2 --> NORMAL: 5/6 muestras > 3550 mV (N >= 5)
 ```
 
-- **3–4. Inventario de Funciones y Estado de Uso en `c1128e5`**:
-  - **API pública activa**: `battery_init()`, `battery_get_voltage_mv()`, `battery_monitor_start()`.
-  - **API pública implementada pero NO invocada por ningún módulo en `c1128e5` (d)**: `battery_monitor_stop()`, `battery_get_last_voltage_mv()`, `battery_request_recheck()`, `battery_get_recheck_level()` (junto con `EV_BATTERY_RECHECK_DONE`, que `process_event()` descarta inmediatamente con `return;` en [`src/app_state.c:479-481`](../../../src/app_state.c#L479-L481)). Fueron diseñadas para un flujo de despertar verificado por ADC, sustituido en la FSM actual por la ventana crítica de 5 minutos (`start_critical_window`).
+- **3–4. Inventario de Funciones y Estado de Uso en `v2.4.0`**:
+  - **API pública activa**: `battery_init()`, `battery_get_voltage_mv()` (llamada en `main`, en `battery_monitor_work` y bajo demanda en `fsm_thread_id` al recibir `0x73`), `battery_monitor_start()`.
+  - **API pública implementada pero NO invocada por ningún módulo en `v2.4.0` (d)**: `battery_monitor_stop()`, `battery_get_last_voltage_mv()`, `battery_request_recheck()`, `battery_get_recheck_level()` (junto con `EV_BATTERY_RECHECK_DONE`, que `process_event()` descarta inmediatamente con `return;` en [`src/app_state.c:536-538`](../../../src/app_state.c#L536-L538)).
   - **Funciones internas (`static`)**: `battery_classify`, `votes_at_or_below`, `votes_at_or_above`, `battery_event_for_level`, `battery_finish_verification`, `battery_monitor_work_handler`.
 - **11–12 & 16. Estado interno y Concurrencia**:
   - `initialized`, `last_valid`, `last_voltage_mv` (`atomic_t`): lecturas lock-free en `O(1)`.
@@ -370,7 +368,7 @@ stateDiagram-v2
   1. Idempotente vía `atomic_get(&initialized)`.
   2. Comprueba `device_is_ready(battery_adc.dev)` (`-ENODEV` si falla) y configura el canal con `adc_channel_setup_dt(&battery_adc)`.
   3. Marca `atomic_set(&initialized, 1)`.
-  4. **Habilitación temprana de háptica**: Toma una única lectura inmediata `battery_get_voltage_mv(&voltage_mv)`; si tiene éxito y `voltage_mv > BATTERY_LEVEL_1_MV` (`> 3000 mV`), invoca `haptics_set_allowed(true)` (líneas 67–70) sin modificar `confirmed_level` ni emitir eventos FSM. Así, si la usuaria interactúa con el botón durante los primeros 60 s del arranque antes de que concluya la primera verificación de 6 muestras, dispone ya de vibración háptica si la batería está sana. Contexto: `main()`. **(a) Implementado**.
+  4. **Habilitación temprana de háptica**: Toma una única lectura inmediata `battery_get_voltage_mv(&voltage_mv)`; si tiene éxito y `voltage_mv > BATTERY_LEVEL_1_MV` (`> 3500 mV`), invoca `haptics_set_allowed(true)` (líneas 67–70) sin modificar `confirmed_level` ni emitir eventos FSM. Así, si la usuaria interactúa con el botón durante los primeros 60 s del arranque antes de que concluya la primera verificación de 6 muestras, dispone ya de vibración háptica si la batería está sana. Contexto: `main()`. **(a) Implementado**.
 
 #### `battery_get_voltage_mv` — [`src/battery.c:74-107`](../../../src/battery.c#L74-L107) (prototipo en [`include/battery.h:22`](../../../include/battery.h#L22))
 - **Firma**: `int battery_get_voltage_mv(int32_t *voltage_mv)`
@@ -386,8 +384,8 @@ stateDiagram-v2
 - **Firma**: `static enum battery_level battery_classify(int32_t voltage_mv)`
 - **Precondición**: Llamar bajo `battery_monitor_lock` (lee `confirmed_level`).
 - **Lógica de histéresis asimétrica**:
-  - Evalúa primero el umbral crítico: retorna `BATTERY_STATE_LEVEL_2` si `voltage_mv <= 2900 + (confirmed_level >= BATTERY_STATE_LEVEL_2 ? 50 : 0)` (es decir, `<= 2900 mV` al caer, pero exige `> 2950 mV` para salir de `LEVEL_2`).
-  - Luego evalúa el umbral bajo: retorna `BATTERY_STATE_LEVEL_1` si `voltage_mv <= 3000 + (confirmed_level >= BATTERY_STATE_LEVEL_1 ? 50 : 0)` (es decir, `<= 3000 mV` al caer desde `NORMAL`, pero exige `> 3050 mV` para recuperarse a `NORMAL` tanto desde `LEVEL_1` como desde `LEVEL_2`).
+  - Evalúa primero el umbral crítico: retorna `BATTERY_STATE_LEVEL_2` si `voltage_mv <= 3400 + (confirmed_level >= BATTERY_STATE_LEVEL_2 ? 50 : 0)` (es decir, `<= 3400 mV` al caer, pero exige `> 3450 mV` para salir de `LEVEL_2`).
+  - Luego evalúa el umbral bajo: retorna `BATTERY_STATE_LEVEL_1` si `voltage_mv <= 3500 + (confirmed_level >= BATTERY_STATE_LEVEL_1 ? 50 : 0)` (es decir, `<= 3500 mV` al caer desde `NORMAL`, pero exige `> 3550 mV` para recuperarse a `NORMAL` tanto desde `LEVEL_1` como desde `LEVEL_2`).
   - En caso contrario retorna `BATTERY_STATE_NORMAL`. **(a) Implementado**.
 
 #### `votes_at_or_below`, `votes_at_or_above` y `battery_event_for_level` — [`src/battery.c:132-164`](../../../src/battery.c#L132-L164) (`static`)
@@ -425,46 +423,41 @@ stateDiagram-v2
 
 ### 5.1 Ficha Integral del Módulo
 
-- **Archivos**: [`include/flash_memory.h`](../../../include/flash_memory.h) (líneas 1–65) y [`src/flash_memory.c`](../../../src/flash_memory.c) (líneas 1–398).
-- **1. Responsabilidad**: Caché autoritativo en SRAM y persistencia transaccional tolerante a fallos sobre el subsistema `Settings` / `NVS` de Zephyr (`storage_partition`, `0x0007A000..0x00080000`, `24 KiB` = 6 sectores físicos de `4096 B`) para las 4 claves no volátiles del producto bajo el árbol `"joya"`: `joya/app_id`, `joya/emergency`, `joya/routine` y `joya/name`. Implementa la política **RAM-first** (actualización inmediata en RAM con degradación controlada retornando `1` si la Flash falla) y las invariantes de aislamiento criptográfico/funcional de rutinas pendientes entre propietarios (`pending_routine_owner`) y cortes de energía (`pending_routine_dirty`).
+- **Archivos**: [`include/flash_memory.h`](../../../include/flash_memory.h) (líneas 1–66) y [`src/flash_memory.c`](../../../src/flash_memory.c) (líneas 1–366).
+- **1. Responsabilidad**: Caché autoritativo en SRAM y persistencia transaccional tolerante a fallos sobre el subsistema `Settings` / `NVS` de Zephyr (`storage_partition`, `0x0007A000..0x00080000`, `24 KiB` = 6 sectores físicos de `4096 B`) para las claves no volátiles del producto bajo el árbol `"joya"`: `joya/app_id`, `joya/emergency`, `joya/routine_event` y `joya/name` (más el ignorado compatible en carga y borrado en factory reset de la clave legada `joya/routine`). Implementa la política **RAM-first** (actualización inmediata en RAM con degradación controlada retornando `1` si la Flash falla) y vincula el evento de rutina pendiente al propietario actual (`pending_routine_owner`, marcador `0xA2`).
 - **2. Dependencias**:
   - Headers: `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`, `<string.h>`, `<zephyr/settings/settings.h>`, [`"app_comm.h"`](../../../include/app_comm.h), [`"emergency_phase.h"`](../../../include/emergency_phase.h), [`"diagnostics.h"`](../../../include/diagnostics.h).
-  - Registro estático en linker section `settings_handler_static_area`: `SETTINGS_STATIC_HANDLER_DEFINE(joya, "joya", NULL, app_settings_set, NULL, NULL)` ([`src/flash_memory.c:191`](../../../src/flash_memory.c#L191)).
+  - Registro estático en linker section `settings_handler_static_area`: `SETTINGS_STATIC_HANDLER_DEFINE(joya, "joya", NULL, app_settings_set, NULL, NULL)` ([`src/flash_memory.c:147`](../../../src/flash_memory.c#L147)).
 - **Esquema Físico de Claves en `Settings/NVS`**:
 
 | Clave NVS | Tamaño payload | Formato binario | Valor RAM por defecto | Reglas de integridad en `app_settings_set` y guardado |
 |---|---|---|---|---|
-| `joya/app_id` | `16 B` | `uint8_t[16]` opaco *(ej. sintético de test: `00 01 .. 0F`)* | `16` bytes en `0x00` (`is_app_id_empty() == true`) | Exige `len == 16`. Bloquea guardado de nuevo `APP_ID` si `pending_routine_dirty` no logra purgar `joya/routine`. |
+| `joya/app_id` | `16 B` | `uint8_t[16]` opaco *(ej. sintético de test: `00 01 .. 0F`)* | `16` bytes en `0x00` (`is_app_id_empty() == true`) | Exige `len == 16`. |
 | `joya/emergency` | `1 B` | `uint8_t` (`0`=`NONE`, `1`=`PENDING_ACK`, `2`=`ACKED`) | `EMERGENCY_NONE` (`0`) | Exige `len == 1` y `stored <= 2` vía `emergency_phase_decode()`. Retrocompatible con el `bool` (`0`/`1`) de versiones previas. |
-| `joya/routine` | `1 B` o `17 B` | Tombstone `1 B` (`0x00`) o registro `17 B`: `[cmd, owner_app_id[16]]` (`cmd` $\in \{2, 3\}$) | `0` (`pending_routine_owner` = ceros) | Exige `(len == 1 && stored[0] == 0)` o `(len == 17 && stored[0] in {0x02, 0x03})`. En `storage_init()` se purga si no hay `APP_ID`, si hay emergencia activa o si `owner != joya_app_id`. |
+| `joya/routine_event` | `1 B` o `17 B` | Tombstone `1 B` (`0x00`) o registro `17 B`: `[0xA2, owner_app_id[16]]` | `false` (`pending_routine_owner` = ceros) | Exige `(len == 1 && clear == 0)` o `(len == 17 && record[0] == 0xA2)`. En `storage_init()` se descarta en RAM si no hay `APP_ID`, si hay emergencia activa (marcando `pending_routine_dirty = true`) o si `owner != joya_app_id`. |
+| `joya/routine` *(legada)* | *(cualquiera)* | Ignorado en `settings_load()` | — | `app_settings_set` retorna `0` sin leer ni reescribir Flash; se elimina únicamente en `storage_factory_reset()`. |
 | `joya/name` | `1..32 B` | Cadena C terminada en `'\0'` (`"Joya"` o `"Joya de <sufijo>"`) | `"Joya"` (`5 B` con `'\0'`) | Exige `1 <= len <= 32`, `temp[len-1] == '\0'` y `strlen(temp) == len - 1` (sin NULs embebidos). |
 
 - **11–12. Variables globales/estáticas y hallazgos de auditoría ([`src/flash_memory.c:4-12`](../../../src/flash_memory.c#L4-L12))**:
   - `uint8_t joya_app_id[SIZE_APP_ID] = {0};` (línea 4): **Observación de encapsulamiento**: carece del calificador `static`, por lo que exporta el símbolo `joya_app_id` (`16 B` en `.bss`) en la tabla global del ELF, aunque todos los demás módulos acceden correctamente mediante `storage_get_app_id()`.
   - `static emergency_phase_t joya_emergency_phase = EMERGENCY_NONE;` (`1 B`/`4 B` en `.bss`).
-  - `static uint8_t joya_pending_routine;` (`1 B`), `static uint8_t pending_routine_owner[SIZE_APP_ID];` (`16 B`), `static bool pending_routine_dirty;` (`1 B`).
+  - `static bool pending_routine_event;` (`1 B`), `static bool pending_routine_dirty;` (`1 B`), `static uint8_t pending_routine_owner[SIZE_APP_ID];` (`16 B`).
   - `static bool storage_persistent_available = false;` (`1 B`).
   - `static char joya_name[JOYA_NAME_MAX_LEN + 1] = JOYA_ADV_NAME_DEFAULT;` (`32 B` en `datas`).
   - `bool storage_is_persistent_available(void)` ([`src/flash_memory.c:19-21`](../../../src/flash_memory.c#L19-L21)): **(d) Función pública sin prototipo en `include/flash_memory.h` y sin llamadores en el repositorio**.
 - **16. Concurrencia**:
-  - El módulo **no posee mutex propio** sobre sus cachés en RAM (`joya_app_id`, `joya_name`, `joya_emergency_phase`, `joya_pending_routine`, `pending_routine_dirty`).
+  - El módulo **no posee mutex propio** sobre sus cachés en RAM (`joya_app_id`, `joya_name`, `joya_emergency_phase`, `pending_routine_event`, `pending_routine_dirty`).
   - Casi todas las lecturas/escrituras ocurren desde `main()` (antes de arrancar actividad BLE autenticada) o desde `fsm_thread_id`.
   - **Excepción concurrente relevante**: `on_name_write()` y `on_name_read()` en [`src/ble_driver.c:273-345`](../../../src/ble_driver.c#L273-L345) se ejecutan en el hilo **`BT_RX`** (`rx_thread_stack`, prioridad cooperativa `-8`) e invocan directamente `storage_save_name()` y `storage_get_name()`, mientras `fsm_thread_id` (prioridad preemptiva `5`) puede leer `storage_get_name()` en `ble_start_setup_advertising(false)` o escribir `joya_name` en `storage_factory_reset()`. Dentro de Zephyr, `settings_save_one()` y `settings_delete()` sí adquieren internamente `settings_lock` (mutex de Zephyr), serializando las operaciones NVS en Flash.
 
 ```mermaid
 flowchart TD
-    CALL["storage_save_pending_routine(cmd)"] --> V1{"cmd in {0, 0x02, 0x03}?"}
-    V1 -->|"No"| E_INVAL["Retorna -EINVAL"]
-    V1 -->|"Sí"| V2{"cmd != 0 y is_app_id_empty()?"}
-    V2 -->|"Sí"| E_ACCES["Retorna -EACCES"]
-    V2 -->|"No"| V3{"cmd != 0 y is_in_emergency()?"}
-    V3 -->|"Sí"| E_BUSY["Retorna -EBUSY"]
-    V3 -->|"No"| DEDUP{"cmd == joya_pending_routine y !pending_routine_dirty?"}
+    CALL["storage_save_pending_routine_event(pending)"] --> DEDUP{"pending == pending_routine_event y !pending_routine_dirty?"}
     DEDUP -->|"Sí (idempotente, 0 escrituras Flash)"| OK0["Retorna 0"]
-    DEDUP -->|"No"| RAM["Actualiza RAM: joya_pending_routine = cmd y pending_routine_owner"]
+    DEDUP -->|"No"| RAM["Actualiza RAM: pending_routine_event = pending (y pending_routine_owner si true)"]
     RAM --> AVAIL{"storage_persistent_available?"}
-    AVAIL -->|"No"| DIRTY1["pending_routine_dirty = true; Retorna 1"]
-    AVAIL -->|"Sí"| NVS["settings_save_one('joya/routine', record, 1 o 17 B)"]
+    AVAIL -->|"No"| ERR0["Retorna 1"]
+    AVAIL -->|"Sí"| NVS["settings_save_one('joya/routine_event', record, 1 B [0x00] o 17 B [0xA2, app_id])"]
     NVS --> RES{"ret == 0?"}
     RES -->|"Sí"| OK1["pending_routine_dirty = false; Retorna 0"]
     RES -->|"No"| ERR1["pending_routine_dirty = true; DIAG_ERROR_FLASH_WRITE; Retorna 1"]
@@ -472,65 +465,61 @@ flowchart TD
 
 ### 5.2 Referencia Función por Función (`src/flash_memory.c`)
 
-#### `app_settings_set` — [`src/flash_memory.c:36-126`](../../../src/flash_memory.c#L36-L126) (`static`)
+#### `app_settings_set` — [`src/flash_memory.c:36-128`](../../../src/flash_memory.c#L36-L128) (`static`)
 - **Firma**: `static int app_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)`
 - **Contexto**: Invocada síncronamente por `settings_load()` durante `storage_init()` en el hilo `main`.
 - **Validaciones estrictas clave por clave**:
   - `"app_id"` (líneas 42–58): exige `!next` (sin subniveles) y `len == 16`; lee directo en `joya_app_id`; exige `rc == 16`.
   - `"emergency"` (líneas 61–76): exige `!next` y `len == 1`; lee `uint8_t stored`; valida con `emergency_phase_decode(stored, &joya_emergency_phase)` (`0..2`), rechazando con `-EINVAL` cualquier byte corrupto `>= 3`.
-  - `"routine"` (líneas 78–96): acepta únicamente `len == 1` con `stored[0] == 0` (tombstone) o `len == 17` con `stored[0] == COMMAND_ROUTINE (0x02)` o `COMMAND_END_ROUTINE (0x03)`. Copia `joya_pending_routine = stored[0]` y `pending_routine_owner` (`16 B`, o ceros si es `0`).
-  - `"name"` (líneas 99–123): exige `1 <= len <= 32`, lee primero en buffer temporal en stack `char temp[32]`, comprueba `temp[len - 1] == '\0'` y `strlen(temp) == len - 1` antes de copiar a `joya_name` (impide corromper `joya_name` si el registro en Flash estaba truncado o contenía NULs interiores).
-  - Cualquier otra subclave retorna `-ENOENT` (línea 125).
+  - `"routine"` (líneas 78–81): ignora silenciosamente (`return 0;`) cualquier registro legado escrito por firmwares `<= v2.3.3` sin tocar Flash.
+  - `"routine_event"` (líneas 83–98): acepta únicamente `len == 1` con `clear == 0` (`pending_routine_event = false`) o `len == 17` con `record[0] == 0xA2` (`pending_routine_event = true` y copia `pending_routine_owner` de `16 B`).
+  - `"name"` (líneas 101–125): exige `1 <= len <= 32`, lee primero en buffer temporal en stack `char temp[32]`, comprueba `temp[len - 1] == '\0'` y `strlen(temp) == len - 1` antes de copiar a `joya_name`.
+  - Cualquier otra subclave retorna `-ENOENT` (línea 127).
 - **Efecto sobre `storage_init`**: Si `app_settings_set` devuelve un código negativo en cualquier clave, `settings_load()` propaga el error y `storage_init()` restaura **todos** los valores por defecto en RAM y reporta `DIAG_ERROR_SETTINGS_LOAD` (`0xE2`). **(a) Implementado**.
 
-#### `storage_init` — [`src/flash_memory.c:197-248`](../../../src/flash_memory.c#L197-L248) (prototipo en [`include/flash_memory.h:25`](../../../include/flash_memory.h#L25))
+#### `storage_init` — [`src/flash_memory.c:153-203`](../../../src/flash_memory.c#L153-L203) (prototipo en [`include/flash_memory.h:25`](../../../include/flash_memory.h#L25))
 - **Firma**: `int storage_init(void)`
 - **Secuencia paso a paso**:
-  1. Fija `storage_persistent_available = false` y carga valores seguros en RAM (`joya_app_id = 0`, `joya_emergency_phase = EMERGENCY_NONE`, `joya_pending_routine = 0`, `pending_routine_owner = 0`, `pending_routine_dirty = false`, `joya_name = "Joya"`).
+  1. Fija `storage_persistent_available = false` y carga valores seguros en RAM (`joya_app_id = 0`, `joya_emergency_phase = EMERGENCY_NONE`, `pending_routine_event = false`, `pending_routine_dirty = false`, `pending_routine_owner = 0`, `joya_name = "Joya"`).
   2. Ejecuta `settings_subsys_init()` (monta NVS sobre `storage_partition` ajustando a 6 sectores de `4 KiB`); si falla, retorna `err` manteniendo modo solo-RAM.
   3. Ejecuta `settings_load()`; si falla, emite `diagnostics_report_error(DIAG_ERROR_SETTINGS_LOAD)`, limpia de nuevo todas las variables RAM para descartar cargas parciales y retorna `err`.
   4. Marca `storage_persistent_available = true`.
-  5. **Saneamiento post-carga de `joya/routine` (líneas 241–245)**: Si `joya_pending_routine != 0` pero `is_app_id_empty()`, o `joya_emergency_phase != EMERGENCY_NONE` (p. ej. corte de energía tras persistir una emergencia o coexistencia con firmware previo tras rollback OTA), o `memcmp(pending_routine_owner, joya_app_id, 16) != 0` (otro `APP_ID` registrado por una imagen anterior que no conocía `joya/routine`), purga inmediatamente la rutina obsoleta llamando a `(void)storage_save_pending_routine(0)`. **(a) Implementado**.
+  5. **Saneamiento post-carga en RAM de `joya/routine_event` (líneas 194–200)**: Si `memcmp(pending_routine_owner, joya_app_id, 16) != 0`, `is_app_id_empty()` o `is_in_emergency()`, limpia `pending_routine_event = false` en RAM sin reescribir Flash en cada arranque (marcando `pending_routine_dirty = true` si coexistía con emergencia para forzar escritura la próxima vez que se limpie). **(a) Implementado**.
 
-#### `storage_save_pending_routine` — [`src/flash_memory.c:146-185`](../../../src/flash_memory.c#L146-L185) (prototipo en [`include/flash_memory.h:45`](../../../include/flash_memory.h#L45))
-- **Firma**: `int storage_save_pending_routine(uint8_t command)`
+#### `storage_save_pending_routine_event` — [`src/flash_memory.c:245-265`](../../../src/flash_memory.c#L245-L265) (prototipo en [`include/flash_memory.h:46`](../../../include/flash_memory.h#L46))
+- **Firma**: `int storage_save_pending_routine_event(bool pending)`
 - **Parámetros, Retorno y Errores**:
-  - `command`: `0` (tombstone/limpieza), `COMMAND_ROUTINE (0x02)` o `COMMAND_END_ROUTINE (0x03)`.
-  - Retorna `-EINVAL` (comando inválido), `-EACCES` (`command != 0` sin `APP_ID`), `-EBUSY` (`command != 0` con `is_in_emergency() == true`), `0` (éxito en RAM + Flash, o deduplicación sin escritura Flash), o **`1` positivo** (RAM actualizada pero Flash no disponible o `settings_save_one` falló, marcando `pending_routine_dirty = true` y emitiendo `DIAG_ERROR_FLASH_WRITE`).
-- **Optimización de desgaste de Flash**: En línea 158, si `command == joya_pending_routine && !pending_routine_dirty`, retorna `0` sin llamar a `settings_save_one` (evita escrituras NVS redundantes ante clics repetidos del mismo comando o limpiezas repetidas). Además, el propio NVS de Zephyr evita escribir si el valor almacenado ya es idéntico byte a byte, pero el filtro en RAM ahorra incluso el recorrido lineal de ATEs en Flash. **(a) Implementado**.
+  - `pending`: `false` (tombstone `1 B` `0x00`) o `true` (registro `17 B` `[0xA2, joya_app_id[0..15]]`).
+  - Retorna `0` (éxito en RAM + Flash, o deduplicación sin escritura Flash cuando `pending == pending_routine_event && !pending_routine_dirty`), o **`1` positivo** (RAM actualizada pero Flash no disponible o `settings_save_one` falló, marcando `pending_routine_dirty = true` y emitiendo `DIAG_ERROR_FLASH_WRITE`). **(a) Implementado**.
 
-#### `storage_save_app_id` — [`src/flash_memory.c:263-289`](../../../src/flash_memory.c#L263-L289) (prototipo en [`include/flash_memory.h:32`](../../../include/flash_memory.h#L32))
+#### `storage_save_app_id` — [`src/flash_memory.c:218-238`](../../../src/flash_memory.c#L218-L238) (prototipo en [`include/flash_memory.h:32`](../../../include/flash_memory.h#L32))
 - **Firma**: `int storage_save_app_id(const uint8_t* new_app_id)`
-- **Barrera de seguridad entre propietarios (líneas 267–270)**: Si `is_app_id_empty() && pending_routine_dirty` (es decir, un `storage_factory_reset()` previo no pudo borrar `joya/routine` en Flash) y el reintento `storage_save_pending_routine(0)` vuelve a fallar, **aborta retornando `1` sin copiar `new_app_id` a `joya_app_id`**. En [`src/app_state.c:932`](../../../src/app_state.c#L932), la FSM detecta `is_app_id_empty() == true` y rechaza completar el registro para impedir que un nuevo propietario herede un comando residual en NVS.
-- Si pasa la guarda, actualiza `joya_app_id` en RAM primero y persiste `settings_save_one("joya/app_id", joya_app_id, 16)` (retornando `0`, o `1` + `DIAG_ERROR_FLASH_WRITE` si falla Flash). **(a) Implementado**.
+- **Comportamiento**: Actualiza `joya_app_id` en RAM primero y persiste `settings_save_one("joya/app_id", joya_app_id, 16)` (retornando `0`, o `1` + `DIAG_ERROR_FLASH_WRITE` si falla Flash). **(a) Implementado**.
 
-#### `storage_save_emergency_phase` — [`src/flash_memory.c:291-320`](../../../src/flash_memory.c#L291-L320) (prototipo en [`include/flash_memory.h:41`](../../../include/flash_memory.h#L41))
+#### `storage_save_emergency_phase` — [`src/flash_memory.c:267-290`](../../../src/flash_memory.c#L267-L290) (prototipo en [`include/flash_memory.h:41`](../../../include/flash_memory.h#L41))
 - **Firma**: `int storage_save_emergency_phase(emergency_phase_t phase)`
-- **Comportamiento y barrera ante fallo de tombstone**:
-  1. Valida `phase` $\in \{\text{NONE}, \text{PENDING\_ACK}, \text{ACKED}\}$ (`-EINVAL` si no).
-  2. **Guarda crítica en `EMERGENCY_STOP` (líneas 298–302)**: Si `phase == EMERGENCY_NONE && pending_routine_dirty` y `storage_save_pending_routine(0) != 0`, actualiza `joya_emergency_phase = EMERGENCY_NONE` en RAM pero **no escribe `EMERGENCY_NONE` en `joya/emergency` en Flash** y retorna `1`. Así, si ocurre un reinicio antes de poder limpiar Flash, `joya/emergency` seguirá valiendo `!= 0` en Flash y `storage_init()` (línea 242) suprimirá la rutina vieja en lugar de exponerla como válida.
-  3. Persiste `uint8_t stored = (uint8_t)phase` en `"joya/emergency"` (`0` éxito, `1` fallo no crítico en Flash). **(a) Implementado**.
+- **Comportamiento**: Valida `phase` $\in \{\text{NONE}, \text{PENDING\_ACK}, \text{ACKED}\}$ (`-EINVAL` si no), actualiza `joya_emergency_phase = phase` en RAM y persiste `uint8_t stored = (uint8_t)phase` en `"joya/emergency"` (`0` éxito, `1` fallo no crítico en Flash). **(a) Implementado**.
 
-#### `storage_save_name` — [`src/flash_memory.c:322-351`](../../../src/flash_memory.c#L322-L351) (prototipo en [`include/flash_memory.h:19`](../../../include/flash_memory.h#L19))
+#### `storage_save_name` — [`src/flash_memory.c:292-321`](../../../src/flash_memory.c#L292-L321) (prototipo en [`include/flash_memory.h:19`](../../../include/flash_memory.h#L19))
 - **Firma**: `int storage_save_name(const char *name)`
 - **Comportamiento**: Valida `name != NULL` y `1 <= strnlen(name, 32) <= 31` (`-EINVAL` si falla). Copia `len + 1` bytes (incluyendo `'\0'`) a `joya_name` en RAM y persiste `settings_save_one("joya/name", joya_name, len + 1)` (`0` éxito, `1` fallo Flash). **Atención sobre contexto de stack**: cuando se invoca desde `on_name_write()` ([`src/ble_driver.c:312`](../../../src/ble_driver.c#L312)), corre sobre `rx_thread_stack` (`BT_RX`, `1200 B` sin MPU), ejecutando toda la pila `settings_save_one` → `nvs_write` → potencial `nvs_gc` (analizado en detalle en [22_resources_performance.md](../22_resources_performance.md)). **(a) Implementado**.
 
-#### `storage_factory_reset` — [`src/flash_memory.c:357-398`](../../../src/flash_memory.c#L357-L398) (prototipo en [`include/flash_memory.h:38`](../../../include/flash_memory.h#L38))
+#### `storage_factory_reset` — [`src/flash_memory.c:327-366`](../../../src/flash_memory.c#L327-L366) (prototipo en [`include/flash_memory.h:38`](../../../include/flash_memory.h#L38))
 - **Firma**: `int storage_factory_reset(void)`
 - **Orden transaccional deliberado**:
-  1. Limpia incondicionalmente en RAM `joya_app_id`, `joya_emergency_phase = EMERGENCY_NONE`, `joya_pending_routine = 0`, `pending_routine_owner = 0` y `joya_name = "Joya"`.
+  1. Limpia incondicionalmente en RAM `joya_app_id`, `joya_emergency_phase = EMERGENCY_NONE`, `pending_routine_event = false`, `pending_routine_dirty = false` y `joya_name = "Joya"`.
   2. Si `!storage_persistent_available`, retorna `1`.
-  3. Intenta borrar **las 4 claves** en NVS aunque falle alguna intermedia, comenzando **primero por `settings_delete("joya/routine")`** antes que `"joya/app_id"`, `"joya/emergency"` y `"joya/name"`. Si el borrado de `"joya/routine"` falla, activa `pending_routine_dirty = true`.
-  4. Retorna `0` solo si las 4 eliminaciones NVS triunfaron; si retorna `1`, `factory_reset_and_reboot()` ([`src/app_state.c:108-117`](../../../src/app_state.c#L108-L117)) cancela el `sys_reboot` y permanece en `suspended_idle` para evitar resucitar credenciales cuya eliminación en Flash falló. **(a) Implementado**.
+  3. Intenta borrar **las 5 claves** en NVS aunque falle alguna intermedia: `"joya/routine"` (purga del registro legado), `"joya/routine_event"`, `"joya/app_id"`, `"joya/emergency"` y `"joya/name"`.
+  4. Retorna `0` solo si las 5 eliminaciones NVS triunfaron; si retorna `1`, `factory_reset_and_reboot()` ([`src/app_state.c:121-130`](../../../src/app_state.c#L121-L130)) cancela el `sys_reboot` y permanece en `suspended_idle` para evitar resucitar credenciales cuya eliminación en Flash falló. **(a) Implementado**.
 
 #### Accesores de lectura rápida (`O(1)`, sin acceso a Flash)
 - `const char *storage_get_name(void)` ([`src/flash_memory.c:15-17`](../../../src/flash_memory.c#L15-L17)): retorna puntero a `joya_name`.
 - `bool storage_is_persistent_available(void)` ([`src/flash_memory.c:19-21`](../../../src/flash_memory.c#L19-L21)): retorna `storage_persistent_available` *(d: sin prototipo en `.h`, no usada)*.
 - `const uint8_t* storage_get_app_id(void)` ([`src/flash_memory.c:23-25`](../../../src/flash_memory.c#L23-L25)): retorna `joya_app_id`.
-- `bool is_in_emergency(void)` ([`src/flash_memory.c:133-135`](../../../src/flash_memory.c#L133-L135)): retorna `joya_emergency_phase != EMERGENCY_NONE` (`true` tanto en `PENDING_ACK` como en `ACKED`).
-- `emergency_phase_t storage_get_emergency_phase(void)` ([`src/flash_memory.c:137-139`](../../../src/flash_memory.c#L137-L139)): retorna `joya_emergency_phase`.
-- `uint8_t storage_get_pending_routine(void)` ([`src/flash_memory.c:141-144`](../../../src/flash_memory.c#L141-L144)): retorna `joya_pending_routine`.
-- `bool is_app_id_empty(void)` ([`src/flash_memory.c:250-253`](../../../src/flash_memory.c#L250-L253)): compara `memcmp(joya_app_id, zeros, 16) == 0` contra un arreglo `static const uint8_t zeros[16]` en `.rodata`.
+- `bool is_in_emergency(void)` ([`src/flash_memory.c:135-137`](../../../src/flash_memory.c#L135-L137)): retorna `joya_emergency_phase != EMERGENCY_NONE` (`true` tanto en `PENDING_ACK` como en `ACKED`).
+- `emergency_phase_t storage_get_emergency_phase(void)` ([`src/flash_memory.c:139-141`](../../../src/flash_memory.c#L139-L141)): retorna `joya_emergency_phase`.
+- `bool storage_get_pending_routine_event(void)` ([`src/flash_memory.c:240-243`](../../../src/flash_memory.c#L240-L243)): retorna `pending_routine_event`.
+- `bool is_app_id_empty(void)` ([`src/flash_memory.c:205-208`](../../../src/flash_memory.c#L205-L208)): compara `memcmp(joya_app_id, zeros, 16) == 0` contra un arreglo `static const uint8_t zeros[16]` en `.rodata`.
 
 ---
 
@@ -625,7 +614,7 @@ sequenceDiagram
 
 ## 8. Referencia Técnica de Pruebas Unitarias Nativas en Host (`tests/`)
 
-El directorio [`tests/`](../../../tests/) contiene tres ejecutables C puros de validación determinista en host (`x86_64`/`POSIX` con `assert()` de `<assert.h>`, independientes de Zephyr) que formalizan las **invariantes de diseño (b)** y verifican en caja blanca la lógica crítica de fases de emergencia, política iBeacon, reemplazo de rutinas y persistencia ante fallos de Flash.
+El directorio [`tests/`](../../../tests/) contiene cuatro ejecutables C puros de validación determinista en host (`x86_64`/`POSIX` con `assert()` de `<assert.h>`, independientes de Zephyr) que formalizan las **invariantes de diseño (b)** y verifican en caja blanca la lógica crítica de fases de emergencia, política iBeacon, entrega confirmada de rutinas, traducción de comandos GATT y persistencia en Flash.
 
 ### 8.1 [`tests/test_emergency_phase.c`](../../../tests/test_emergency_phase.c) (líneas 1–72)
 - **Unidades bajo prueba**: [`include/emergency_phase.h`](../../../include/emergency_phase.h) / [`src/emergency_phase.c`](../../../src/emergency_phase.c) e [`include/ibeacon_policy.h`](../../../include/ibeacon_policy.h).
@@ -636,28 +625,28 @@ El directorio [`tests/`](../../../tests/) contiene tres ejecutables C puros de v
   3. **Cierre y rechazo de entradas corruptas (líneas 38–55)**: `EMERGENCY_STOP` lleva a `EMERGENCY_NONE` (`0`); un `EMERGENCY_ACK` en `EMERGENCY_NONE` no activa emergencia; retrocompatibilidad binaria con `0` y `1` del antiguo `bool` en `joya/emergency`; `emergency_phase_decode(3, &phase)` y `emergency_phase_decode(1, NULL)` retornan `false` sin alterar `phase`; un nuevo `EMERGENCY_TRIGGER` desde `EMERGENCY_ACKED` reactiva `EMERGENCY_PENDING_ACK`.
   4. **Ortogonalidad del iBeacon (líneas 58–70)**: `ibeacon_mode_for_state(has_app_id)` depende **exclusivamente** de si existe `APP_ID` (`false` $\to$ `BLE_IBEACON_OFF`, `true` $\to$ `BLE_IBEACON_CONNECTION`), permaneciendo invariante frente a `EMERGENCY_TRIGGER`, `EMERGENCY_ACK` y `EMERGENCY_STOP`.
 
-### 8.2 [`tests/test_pending_routine.c`](../../../tests/test_pending_routine.c) (líneas 1–23)
-- **Unidad bajo prueba**: `pending_routine_next()` en [`include/pending_routine.h`](../../../include/pending_routine.h#L8-L15).
-- **Función**: `int main(void)` (líneas 5–23).
+### 8.2 [`tests/test_routine_delivery.c`](../../../tests/test_routine_delivery.c) (líneas 1–23)
+- **Unidad bajo prueba**: `routine_delivery_*` en [`include/routine_delivery.h`](../../../include/routine_delivery.h).
+- **Función**: `int main(void)` (líneas 4–23).
 - **Invariantes verificadas**:
-  - Sin `APP_ID` (`has_app_id == false`), cualquier comando (`2` o `3`) produce `0` (líneas 9–10, 21).
-  - Con `APP_ID` y sin emergencia (`has_app_id == true, emergency_active == false`): `generated == 0` conserva `current` (línea 14); `COMMAND_END_ROUTINE (3)` **reemplaza** a `COMMAND_ROUTINE (2)` (sin cola FIFO ni anulación mutua a cero, líneas 15–16) y `2` reemplaza a `3` (líneas 17–18).
-  - Con emergencia activa (`emergency_active == true`), retorna siempre `0` descartando tanto la rutina pendiente previa como cualquier nueva pulsación de rutina (líneas 19–20).
+  - `routine_delivery_ack` retorna `false` cuando no hay evento pendiente (línea 7) o cuando el envío aún no ocurrió en la conexión actual (`!sent_on_connection`, línea 10).
+  - Tras `routine_delivery_sent`, un segundo clic `routine_delivery_press` retorna `false` conservando `pending && sent_on_connection` (evita encolar eventos indistinguibles bajo un `ACK` de 1 byte, líneas 11–13).
+  - `routine_delivery_disconnect` conserva `pending == true` pero invalida `sent_on_connection`, impidiendo que un `0x46` rezagado limpie la rutina antes de reenviar `0x02` en la nueva conexión (líneas 14–15).
+  - Tras reenviar y recibir `routine_delivery_ack`, el evento queda limpio (`!pending`) y un segundo `ACK` retorna `false` (líneas 16–18); `routine_delivery_clear` limpia de inmediato ante preempción por emergencia (líneas 19–21).
 
-### 8.3 [`tests/test_pending_storage.c`](../../../tests/test_pending_storage.c) (líneas 1–181)
-- **Técnica de prueba de caja blanca**: Define `#define FLASH_MEMORY_H`, macros y prototipos sustitutos (`SETTINGS_STATIC_HANDLER_DEFINE(...)` vacío) e **incluye directamente `#include "../src/flash_memory.c"`** (línea 27), compilando el código fuente real de producción contra un emulador en memoria de NVS con inyección determinista de fallos de escritura/borrado.
-- **Dobles de prueba (*Fakes / Stubs*) internos**:
-  - `settings[4]` (`fake_setting_t`, líneas 29–41): tabla en RAM para `"joya/app_id"`, `"joya/emergency"`, `"joya/routine"` y `"joya/name"`, acompañada del contador de escrituras reales `writes` y los inyectores de fallo `fail_routine_write` y `fail_routine_delete`.
-  - `diagnostics_report_error` (línea 46): stub no-op.
-  - `find_setting`, `settings_subsys_init`, `fake_read`, `settings_name_steq` (líneas 48–75): emulan las primitivas homónimas de Zephyr `subsys/settings`.
-  - `settings_load` (líneas 77–89): recorre `settings[]` válidos e invoca directamente `app_settings_set(settings[i].key + 5, ...)`.
-  - `settings_save_one` (líneas 91–106) y `settings_delete` (líneas 108–120): devuelven `-EIO` sobre `"joya/routine"` cuando `fail_routine_write` o `fail_routine_delete` están activos; contabilizan `writes++` solo cuando el contenido persistido cambia efectivamente.
-- **Escenarios de fallo e invariantes verificadas en `main()` (líneas 122–181)**:
-  1. **Deduplicación y reemplazo tras reboot (líneas 125–136)**: Guardar dos veces `COMMAND_ROUTINE` no incrementa `writes`; guardar luego `COMMAND_END_ROUTINE` y simular reinicio (`storage_init()`) restaura únicamente `COMMAND_END_ROUTINE`; guardar `0` deja `0` tras reinicio.
-  2. **Supresión por emergencia y rechazo `-EBUSY` (líneas 138–151)**: Si un corte de energía ocurre tras guardar `EMERGENCY_PENDING_ACK` sin haber escrito el tombstone de `joya/routine`, `storage_init()` suprime la rutina a `0` conservando `EMERGENCY_PENDING_ACK`, y `storage_save_pending_routine(COMMAND_ROUTINE)` devuelve `-EBUSY`.
-  3. **Inyección de fallo al limpiar tombstone antes de `EMERGENCY_NONE` (líneas 152–163)**: Con `fail_routine_write = true`, `storage_save_pending_routine(0)` retorna `1` (`pending_routine_dirty = true`) y `storage_save_emergency_phase(EMERGENCY_NONE)` retorna `1` **sin borrar `joya/emergency` en Flash**; al reiniciar (`storage_init()`), el dispositivo despierta en `EMERGENCY_PENDING_ACK` con `pending_routine == 0`, impidiendo resucitar la rutina vieja.
-  4. **Inyección de fallo en `storage_factory_reset` y bloqueo de nuevo propietario (líneas 165–172)**: Con `fail_routine_delete = true`, `storage_factory_reset()` retorna `1`; si además `fail_routine_write = true` impide limpiar `joya/routine`, `storage_save_app_id(app_id)` retorna `1` y mantiene `is_app_id_empty() == true` para no vincular estado residual de la usuaria anterior a una nueva cuenta.
-  5. **Cambio externo de `APP_ID` por imagen previa tras rollback (líneas 174–180)**: Si en Flash aparece un `new_app_id` distinto del `pending_routine_owner` grabado en los bytes `1..16` de `joya/routine`, `storage_init()` detecta la discrepancia de propietario y purga `storage_get_pending_routine() == 0` conservando el `new_app_id`.
+### 8.3 [`tests/test_routine_commands.c`](../../../tests/test_routine_commands.c) (líneas 1–64)
+- **Unidad bajo prueba**: `on_rx_write_handler()` en [`src/app_comm.c`](../../../src/app_comm.c) (incluida directamente tras predefinir `APP_COMM_H` y tipos mínimos BLE).
+- **Invariantes verificadas**:
+  - Rechazo con `-BT_ATT_ERR_INVALID_ATTRIBUTE_LEN` (`-13`) cuando `len == 0` o `len == 2`, y con `-BT_ATT_ERR_INVALID_OFFSET` (`-7`) cuando `offset != 0` (líneas 52–55).
+  - Traducción exacta de `COMMAND_ROUTINE_ACK` (`0x46`) a `EV_APP_ROUTINE_ACK` y de `COMMAND_BATTERY_DIAGNOSTIC` (`0x73`) a `EV_APP_BATTERY_DIAGNOSTIC` (líneas 56–59).
+  - Ignorado silencioso (`return 1` sin encolar evento) de códigos retirados como `0x47` (líneas 60–62).
+
+### 8.4 [`tests/test_pending_storage.c`](../../../tests/test_pending_storage.c) (líneas 1–157)
+- **Técnica de prueba de caja blanca**: Define `#define FLASH_MEMORY_H`, macros y prototipos sustitutos (`SETTINGS_STATIC_HANDLER_DEFINE(...)` vacío) e **incluye directamente `#include "../src/flash_memory.c"`** (línea 25), compilando el código fuente real de producción contra un emulador en memoria de NVS (`settings[5]`: `"joya/app_id"`, `"joya/emergency"`, `"joya/routine"`, `"joya/routine_event"`, `"joya/name"`).
+- **Escenarios e invariantes verificadas en `main()` (líneas 112–157)**:
+  1. **Compatibilidad con registros legados `"joya/routine"` sin desgaste de Flash (líneas 115–144)**: Un registro legado `"joya/routine"` de `1 B` o `17 B` es ignorado por `storage_init()` (`legacy_reads == 0`, `writes == 0`) y tampoco es reescrito durante cambios de fase de emergencia (`PENDING_ACK` → `ACKED` → `NONE`).
+  2. **Ciclo completo de `"joya/routine_event"` (líneas 145–151)**: `storage_save_pending_routine_event(true)` persiste `[0xA2, app_id]` y se restaura tras `storage_init()`; `storage_save_pending_routine_event(false)` graba `0x00` dejando `!storage_get_pending_routine_event()` tras reinicio.
+  3. **Purga integral en `storage_factory_reset()` (líneas 152–155)**: Elimina tanto las claves vigentes como el registro legado `"joya/routine"` (`!legacy->valid`).
 
 ---
 
@@ -667,9 +656,9 @@ El directorio [`tests/`](../../../tests/) contiene tres ejecutables C puros de v
 |---|---|---|
 | **(d) Declaración `extern` no usada** | [`include/button.h:10`](../../../include/button.h#L10) | `extern struct k_msgq event_queue;` no es usada por `button.c` (que usa `add_event()`). |
 | **(a) Errata tipográfica inocua** | [`include/button.h:12`](../../../include/button.h#L12), [`src/button.c:62`](../../../src/button.c#L62) | Macro escrita `DEBOUNTE_TIME_MS` (`50 ms`). |
-| **(d) Función `static` huérfana** | [`src/haptics.c:465-479`](../../../src/haptics.c#L465-L479) | `nbm_bypass_init()` (esclavo I2C `0x2E` NBM5100A) nunca es llamada; residuo de revisión hardware previa. |
-| **(d) API pública no invocada** | [`src/haptics.c:586-611`](../../../src/haptics.c#L586-L611) | `haptics_play_effect()` (`DRV2605` ROM effects `0x01`/`0x2F`) está completa pero carece de llamadores en `src/`. |
-| **(d) APIs públicas no invocadas** | [`src/battery.c:328-385`](../../../src/battery.c#L328-L385) | `battery_monitor_stop`, `battery_get_last_voltage_mv`, `battery_request_recheck` y `battery_get_recheck_level` no tienen llamadores en `c1128e5` (`EV_BATTERY_RECHECK_DONE` hace `return` inmediato en `app_state.c`). |
-| **(a)/(b) Discrepancia de comentarios de umbral** | [`include/battery.h:12-13`](../../../include/battery.h#L12-L13) | Umbrales efectivos compilados: `3000 mV` / `2900 mV` (`+50 mV` histéresis), con comentarios laterales `//3500` y `//3400`. |
+| **(d) Función `static` huérfana** | [`src/haptics.c:553-567`](../../../src/haptics.c#L553-L567) | `nbm_bypass_init()` (esclavo I2C `0x2E` NBM5100A) nunca es llamada; residuo de revisión hardware previa. |
+| **(d) API pública no invocada** | [`src/haptics.c:674-702, 792-795`](../../../src/haptics.c#L674-L702) | `haptics_play_effect()` (`DRV2605` ROM effects `0x01`/`0x2F`) y `haptics_is_ready()` carecen de llamadores externos en `src/`. |
+| **(d) APIs públicas no invocadas** | [`src/battery.c:328-385`](../../../src/battery.c#L328-L385) | `battery_monitor_stop`, `battery_get_last_voltage_mv`, `battery_request_recheck` y `battery_get_recheck_level` no tienen llamadores en `v2.4.0` (`EV_BATTERY_RECHECK_DONE` hace `return` inmediato en `app_state.c`). |
+| **(a)/(b) Umbrales de batería actualizados** | [`include/battery.h:13-17`](../../../include/battery.h#L13-L17) | Umbrales efectivos compilados: `3500 mV` / `3400 mV` (`+50 mV` histéresis), conservando comentados `3000` / `2900`. |
 | **(d) Símbolo público sin prototipo** | [`src/flash_memory.c:4, 19-21`](../../../src/flash_memory.c#L19-L21) | `joya_app_id` no es `static`, y `storage_is_persistent_available()` tiene linkage externo sin prototipo en `flash_memory.h` ni llamadores. |
-| **(e) Dependencia de esquemático PCB** | [`src/haptics.c:274-289`](../../../src/haptics.c#L274-L289), [`src/battery.c:15-16`](../../../src/battery.c#L15-L16) | Verificar en esquemático si `P0.07` conmuta pin `EN` o `VDD` del `DRV2605` (retención de `OD_CLAMP = 0x72`) y si el divisor `120 kΩ / 82 kΩ` drena `~15–18 uA` continuos o dispone de llave de corte. |
+| **(e) Dependencia de esquemático PCB** | [`src/haptics.c:349-388`](../../../src/haptics.c#L349-L388), [`src/battery.c:15-16`](../../../src/battery.c#L15-L16) | Verificar en esquemático si `P0.07` conmuta pin `EN` o `VDD` del `DRV2605` (retención de `OD_CLAMP = 0x72`) y si el divisor `120 kΩ / 82 kΩ` drena `~15–18 uA` continuos o dispone de llave de corte. |

@@ -122,7 +122,7 @@ En un SoC `nRF52832` bajo Zephyr + `BT_LL_SW_SPLIT`, no basta mirar `status = "o
 | **`clock`** (`clock@40000000`) | `0x40000000` | `0` (compartida con `power`) | `nordic,nrf-clock` | `"okay"` | **Activo (`app` y `mcuboot`)**. Gobierna `HFXO` (`64 MHz`) y `LFRC` (`32,768 kHz`) más el temporizador hardware de calibración periódica del `LFRC`. |
 | **`power`** (`power@40000000`) | `0x40000000` | `0` | `nordic,nrf-power` | `"okay"` | **Activo**. Contiene `gpregret1@4000051c`, `gpregret2@40000520` y `regulator@40000578` (`regulator-initial-mode = 0`, modo LDO). |
 | **`bprot`** (`bprot@40000000`) | `0x40000000` | — | `nordic,nrf-bprot` | `"okay"` | Disponible en DTS, sin regiones bloqueadas (`CONFIG_NRF_BPROT_FLASH_REGION_SIZE=0`). |
-| **`radio`** (`radio@40001000`) + `bt_hci_controller` | `0x40001000` | `1` | `nordic,nrf-radio` / `zephyr,bt-hci-ll-sw-split` | `"okay"` | **Activo en `app`** (apagado en `mcuboot`, `# CONFIG_BT is not set`). Transceptor 2,4 GHz `1M` y `2M PHY` (`ble-2mbps-supported`), potencia TX `0 dBm` (`CONFIG_BT_CTLR_TX_PWR_0=y`). |
+| **`radio`** (`radio@40001000`) + `bt_hci_controller` | `0x40001000` | `1` | `nordic,nrf-radio` / `zephyr,bt-hci-ll-sw-split` | `"okay"` | **Activo en `app`** (apagado en `mcuboot`, `# CONFIG_BT is not set`). Transceptor 2,4 GHz `1M` y `2M PHY` (`ble-2mbps-supported`), potencia TX `+4 dBm` (`CONFIG_BT_CTLR_TX_PWR_PLUS_4=y`). |
 | **`uart0`** (`uart@40002000`) | `0x40002000` | `2` | `nordic,nrf-uarte` | **`"disabled"`** | **Deshabilitado** explícitamente en `joya_nrf52_nrf52832.dts:94-96` (`# CONFIG_SERIAL is not set`). Cero consumo de `UARTE` y cero pines asignados. |
 | **`i2c0`** (`i2c@40003000`) | `0x40003000` | `3` | `nordic,nrf-twim` | `"okay"` | **Activo bajo demanda en `app`** (inactivo en `mcuboot`, `# CONFIG_I2C is not set`). Maestro I2C con `EasyDMA` de 8 bits (`255 B` máx/transferencia), `clock-frequency = 0x186a0` (`100.000 Hz`), timeout `500 ms`. Comunica con `DRV2605`. |
 | **`spi0`** (`spi@40003000`) | `0x40003000` | `3` | `nordic,nrf-spi` | **`"disabled"`** | **Deshabilitado** (`joya_nrf52_nrf52832.dts:98-100`). Comparte dirección base e ID de periférico `3` con `i2c0` en la matriz de periféricos del `nRF52832` (mutuamente excluyentes). |
@@ -149,7 +149,7 @@ En un SoC `nRF52832` bajo Zephyr + `BT_LL_SW_SPLIT`, no basta mirar `status = "o
 
 El nodo `&i2c0` en `[boards/joya/joya_nrf52/joya_nrf52_nrf52832.dts](../../boards/joya/joya_nrf52/joya_nrf52_nrf52832.dts)` (líneas 82–88) configura el bus en velocidad estándar (`I2C_BITRATE_STANDARD` = `100 kHz`, compilado como `0x186a0` en `zephyr.dts:161`) sin declarar nodos hijos dentro del bloque `&i2c0 { ... }`. El acceso se realiza mediante la referencia al controlador de bus `DEVICE_DT_GET(DT_NODELABEL(i2c0))` en `[src/haptics.c](../../src/haptics.c)` (líneas 20–21).
 
-| Dispositivo | Dirección I2C (7 bits) | Estado en `HEAD` (`c1128e5`) | Registros operados por el firmware | Detalles de protocolo y manejo de fallos |
+| Dispositivo | Dirección I2C (7 bits) | Estado en `HEAD` (`v2.4.0`) | Registros operados por el firmware | Detalles de protocolo y manejo de fallos |
 |---|---|---|---|---|
 | **TI `DRV2605` (primaria)** | **`0x5A`** (`DRV2605_I2C_ADDR_LOW`) | **Implementado y activo** | `0x00` (`STATUS`), `0x01` (`MODE`), `0x02` (`RTP_INPUT`), `0x03` (`LIBRARY`), `0x04` (`WAVESEQ1`), `0x05` (`WAVESEQ2`), `0x0C` (`GO`), `0x17` (`OD_CLAMP`), `0x1A` (`FEEDBACK_CONTROL`), `0x1D` (`CONTROL3`) | Sondeada primero en `haptics_init()` leyendo `STATUS` (`0x00`) tras ejecutar `i2c_recover_bus(haptic_i2c)` (`[src/haptics.c](../../src/haptics.c)`, `L511-517`). |
 | **TI `DRV2605` (fallback)** | **`0x5B`** (`DRV2605_I2C_ADDR_HIGH`) | **Implementado como respaldo** | Idénticos a `0x5A` | Sondeada automáticamente si `0x5A` devuelve error/NACK (`[src/haptics.c](../../src/haptics.c)`, `L519-522`). Nota: en las hojas de datos estándar de TI `DRV2605`/`DRV2605L` la dirección fija es `0x5A`; `0x5B` obra como mecanismo defensivo ante variantes de encapsulado o ruteo. |
@@ -250,7 +250,7 @@ reg: regulator@40000578 {
 };
 ```
 
-Asimismo, `# CONFIG_REGULATOR is not set` en `.config` (línea 4). En consecuencia, el `nRF52832` opera permanentemente con su **regulador lineal interno `LDO`** (`DCDCEN = 0`). Durante picos de radio TX/RX a `0 dBm`, el modo `LDO` demanda ~`7,1..7,5 mA` desde `VDD` frente a ~`3,7..5,4 mA` con el convertidor reductor `DC/DC` interno a `3,0..3,7 V`.
+Asimismo, `# CONFIG_REGULATOR is not set` en `.config` (línea 4). En consecuencia, el `nRF52832` opera permanentemente con su **regulador lineal interno `LDO`** (`DCDCEN = 0`). Durante picos de radio TX a `+4 dBm` (`CONFIG_BT_CTLR_TX_PWR_PLUS_4=y`), el modo `LDO` demanda ~`13,8..15,0 mA` desde `VDD` (y ~`7,1..7,5 mA` en RX) frente a ~`7,5 mA` TX / ~`4,6 mA` RX con el convertidor reductor `DC/DC` interno a `3,0..3,7 V`.
 
 > [!CAUTION]
 > **Prohibición de activar `DC/DC` sin verificar el esquemático físico**: en el `nRF52832`, habilitar `NRF5X_REG_MODE_DCDC` (`POWER->DCDCEN = 1`) en una placa que **no** tenga montados físicamente los dos inductores externos (`10 uH` + `15 nH`) y el capacitor de `1,0 uF` entre `DCC` y `DEC4` provoca el colapso inmediato del riel interno `DEC4` (`1,3 V`) al primer intento de conmutación, inutilizando el arranque del SoC (y dejando sin vía de recuperación OTA a una unidad sellada).
@@ -326,7 +326,7 @@ Definido en `[boards/joya/joya_nrf52/joya_nrf52_nrf52832.dts](../../boards/joya/
 
 ## 8. Comparativa Detallada: Placa Objetivo (`joya_nrf52/nrf52832`) vs. Overlays de Desarrollo (`nrf52dk/nrf52832`)
 
-Para validación en banco y pruebas con inyección de fallos antes de desplegar por OTA hacia unidades ensambladas (véase `[compile_test.sh](../../compile_test.sh)` y `[docs/RECOVERY_VALIDATION.md](../../docs/RECOVERY_VALIDATION.md)`), el repositorio provee dos overlays aplicables sobre la placa oficial de Zephyr `nrf52dk/nrf52832` (`PCA10040`).
+Para validación en banco y pruebas con inyección de fallos antes de desplegar por OTA hacia unidades ensambladas (véase `[compile_test.sh](../../compile_test.sh)` y `[docs/otros/RECOVERY_VALIDATION.md](../../docs/otros/RECOVERY_VALIDATION.md)`), el repositorio provee dos overlays aplicables sobre la placa oficial de Zephyr `nrf52dk/nrf52832` (`PCA10040`).
 
 ### 8.1. Matriz de diferencias entre `joya_nrf52/nrf52832` y `nrf52dk/nrf52832` + Overlays
 

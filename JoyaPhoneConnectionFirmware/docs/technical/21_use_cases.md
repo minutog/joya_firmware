@@ -1,6 +1,6 @@
 # 21. Casos de Uso Completos de Extremo a Extremo
 
-> **Alcance y versión verificada**: Este capítulo reconstruye de principio a fin los **33 flujos operativos, de gestión energética, de mantenimiento OTA y de tolerancia a fallas** del firmware de Joya sobre la implementación exacta del commit `c1128e5d0c0d6f98be0a580d287c0926ca27f01f` (Zephyr RTOS `4.2.0`, `MCUboot` con `SWAP_USING_MOVE` y `RSA-2048`, SoC `nRF52832-QFAA`). Cada flujo traza sin omisiones la cadena causal completa desde el estímulo físico o radioeléctrico hasta la persistencia en `Settings/NVS`, las notificaciones GATT y el estado estacionario resultante. Para el detalle modular de cada subsistema véanse [04_boot_initialization.md](04_boot_initialization.md), [05_state_machine.md](05_state_machine.md), [06_concurrency.md](06_concurrency.md), [07_ble_architecture.md](07_ble_architecture.md), [08_ibeacon.md](08_ibeacon.md), [09_gatt_protocol.md](09_gatt_protocol.md), [10_authentication.md](10_authentication.md), [11_button.md](11_button.md), [12_emergency_routines.md](12_emergency_routines.md), [13_haptic_system.md](13_haptic_system.md), [14_battery_power.md](14_battery_power.md), [15_flash_persistence.md](15_flash_persistence.md), [16_ota_mcuboot.md](16_ota_mcuboot.md), [17_security_privacy.md](17_security_privacy.md), [18_error_handling.md](18_error_handling.md) y [19_timers_parameters.md](19_timers_parameters.md).
+> **Alcance y versión verificada**: Este capítulo reconstruye de principio a fin los **33 flujos operativos, de gestión energética, de mantenimiento OTA y de tolerancia a fallas** del firmware de Joya sobre la implementación actual de la versión `v2.4.0` (commit `5eedca4`, Zephyr RTOS `4.2.0`, `MCUboot` con `SWAP_USING_MOVE` y `RSA-2048`, SoC `nRF52832-QFAA`). Cada flujo traza sin omisiones la cadena causal completa desde el estímulo físico o radioeléctrico hasta la persistencia en `Settings/NVS`, las notificaciones GATT y el estado estacionario resultante. Para el detalle modular de cada subsistema véanse [04_boot_initialization.md](04_boot_initialization.md), [05_state_machine.md](05_state_machine.md), [06_concurrency.md](06_concurrency.md), [07_ble_architecture.md](07_ble_architecture.md), [08_ibeacon.md](08_ibeacon.md), [09_gatt_protocol.md](09_gatt_protocol.md), [10_authentication.md](10_authentication.md), [11_button.md](11_button.md), [12_emergency_routines.md](12_emergency_routines.md), [13_haptic_system.md](13_haptic_system.md), [14_battery_power.md](14_battery_power.md), [15_flash_persistence.md](15_flash_persistence.md), [16_ota_mcuboot.md](16_ota_mcuboot.md), [17_security_privacy.md](17_security_privacy.md), [18_error_handling.md](18_error_handling.md) y [19_timers_parameters.md](19_timers_parameters.md).
 
 ---
 
@@ -10,10 +10,10 @@
 
 En cada caso de uso se distingue explícitamente la naturaleza de la evidencia técnica mediante cinco categorías:
 
-- **(a) Comportamiento implementado**: lógica verificada línea por línea sobre el código fuente compilado en `c1128e5d0c0d6f98be0a580d287c0926ca27f01f`.
+- **(a) Comportamiento implementado**: lógica verificada línea por línea sobre el código fuente compilado en `v2.4.0` (`5eedca4`).
 - **(b) Intención de diseño**: propósito arquitectónico respaldado por comentarios en el código fuente, mensajes de commit, aserciones en `tests/` o herramientas del árbol (`ota/joya_console.py`).
 - **(c) Comportamiento inferido**: consecuencia determinista derivada de la interacción del código de aplicación con el kernel de Zephyr `4.2.0`, el controlador BLE Split Link Layer (`BT_LL_SW_SPLIT`), `MCUmgr`/`MCUboot` o el hardware del `nRF52832`.
-- **(d) Código experimental / residual / no utilizado**: símbolos, ramas o funciones presentes en el árbol pero inalcanzables o sin invocador activo en `c1128e5` (p. ej. `COMMAND_FRIEND_STOP_EMERGENCY = 0x45`, `battery_request_recheck()`, `nbm_bypass_init()`, `STATE_EMERGENCY`).
+- **(d) Código experimental / residual / no utilizado**: símbolos, ramas o funciones presentes en el árbol pero inalcanzables o sin invocador activo en `v2.4.0` (p. ej. `battery_request_recheck()`, `nbm_bypass_init()`, `haptics_play_effect()`, `STATE_EMERGENCY`).
 - **(e) Pendiente de validación experimental / dependiente de hardware externo**: magnitudes físicas que dependen del esquemático analógico de la PCB de Joya, la curva química bajo carga de la celda LiPo/Li-ion o el comportamiento en segundo plano de iOS/Android.
 
 ### 21.1.2. Contextos de ejecución concurrente referenciados
@@ -22,8 +22,8 @@ Para interpretar con precisión en qué contexto corre cada función C citada en
 
 | Contexto / Hilo | Prioridad Zephyr | Pila | Responsabilidad principal en los casos de uso |
 |---|---|---|---|
-| **ISR Hardware (`GPIOTE`, Radio/RTC, `SAADC`)** | Excepción ARM IRQ | Pila de interrupción (`CONFIG_ISR_STACK_SIZE`) | `button_isr_handler()` en [src/button.c](../../src/button.c#L54-L63): agenda `debounce_work` sin bloquear. |
-| **`sysworkq` (System Workqueue)** | `-1` (cooperativa) | `4096 B` ([prj.conf](../../prj.conf#L38)) | Ejecuta todos los `k_work` / `k_work_delayable`: antirrebote y gestos del botón (`debounce_work`, `click_window_work`, `factory_hold_work`), pasos hápticos I2C (`haptics_pattern_work`, `haptics_effect_work`), muestreo SAADC (`battery_monitor_work`), temporizadores FSM (`connection_timeout_work`, `advertising_restart_work`, `emergency_retry_work`, `critical_window_work`), cierre diferido SMP (`idle_close_work`), apagado de iBeacon (`ibeacon_stop_work`), envío diferido de diagnósticos (`diagnostics_work`), rollback Test (`confirmation_deadline_work`) y guardia de watchdog (`guard_work`). |
+| **ISR Hardware (`GPIOTE`, Radio/RTC, `SAADC`)** | Excepción ARM IRQ | Pila de interrupción (`CONFIG_ISR_STACK_SIZE`) | `button_isr_handler()` en [src/button.c](../../src/button.c): agenda `debounce_work` sin bloquear. |
+| **`sysworkq` (System Workqueue)** | `-1` (cooperativa) | `4096 B` ([prj.conf](../../prj.conf#L38)) | Ejecuta los `17` `k_work` / `k_work_delayable`: antirrebote y gestos del botón (`debounce_work`, `click_window_work`, `factory_hold_work`), pasos y diagnóstico háptico I2C (`haptics_pattern_work`, `haptics_effect_work`, `haptics_diagnostic_work`), muestreo SAADC (`battery_monitor_work`), temporizadores FSM (`connection_timeout_work`, `advertising_restart_work`, `emergency_retry_work`, `auth_delivery_retry_work`, `critical_window_work`), cierre diferido SMP (`idle_close_work`), apagado de iBeacon (`ibeacon_stop_work`), envío diferido de diagnósticos (`diagnostics_work`), rollback Test (`confirmation_deadline_work`) y guardia de watchdog (`guard_work`). |
 | **`main` Thread** | `0` (preemptiva) | `4096 B` ([prj.conf](../../prj.conf#L37)) | Ejecuta `main()` en [src/main.c](../../src/main.c#L11-L89) durante el arranque y luego duerme permanentemente en `k_sleep(K_FOREVER)`. |
 | **`mcumgr_wq` (MCUmgr Transport WQ)** | `3` (preemptiva) | `2048 B` (`.config`) | Procesa tramas SMP CBOR (`STATE`, `UPLOAD`, `TEST`, `CONFIRM`, `RESET`), escribe en `slot1_partition` vía `stream_flash` y dispara callbacks `image_status_handler()` e `image_confirmed_handler()`. |
 | **`fsm_thread_id` (Hilo FSM)** | `5` (preemptiva) | `4098 B` ([src/app_state.c](../../src/app_state.c#L36)) | Bucle infinito `fsm_thread_loop()` bloqueado en `k_msgq_get(&event_queue, ..., K_FOREVER)` y ejecución serializada de `process_event()`. |
@@ -45,35 +45,35 @@ Por política estricta de seguridad y privacidad (véase [17_security_privacy.md
 | **UC-01** | Primer encendido de fábrica (sin `APP_ID`) | 1. Puesta en marcha y vinculación | Reset POR / Flash virgen | `STATE_UNPAIRED` (radio silenciosa, `battery_level = 0` a `~60 s`) | Lectura vacía (`settings_load`) |
 | **UC-02** | Configuración inicial (Setup y provisión de `APP_ID`) | 1. Puesta en marcha y vinculación | `STATE_UNPAIRED`, sin `APP_ID` | `STATE_AUTHENTICATED` (`APP_ID` guardado) | Escritura `joya/app_id` (`16 B`) |
 | **UC-03** | Conexión normal (unidad provisionada: auto-adv `~60 s` vs `2 clics`) | 2. Conectividad, autenticación y reconexión | `STATE_UNPAIRED` o `STATE_BONDED_DISCONNECTED` con `APP_ID` | `STATE_WAITING_NOTIFICATION_ENABLE` | Solo lectura en RAM |
-| **UC-04** | Autenticación exitosa y despacho automático post-auth | 2. Conectividad, autenticación y reconexión | `STATE_WAITING_NOTIFICATION_ENABLE` con `APP_ID` | `STATE_AUTHENTICATED` (`0x05`, batería, `A0 1F`, pendientes) | Tombstone `joya/routine` si aplica |
+| **UC-04** | Autenticación exitosa y despacho automático post-auth | 2. Conectividad, autenticación y reconexión | `STATE_WAITING_NOTIFICATION_ENABLE` con `APP_ID` | `STATE_AUTHENTICATED` (`0x05` silencioso, batería, `A0 1F`, pendientes) | Tombstone `joya/routine_event` tras `0x46` |
 | **UC-05** | Autenticación fallida (`COMMAND_NACK 0x06`) y recuperación en sesión | 2. Conectividad, autenticación y reconexión | `STATE_SETUP_WAITING_IDENTIFIER` con `APP_ID` | Permanece en `STATE_SETUP_WAITING_IDENTIFIER` → `STATE_AUTHENTICATED` | Ninguna |
-| **UC-06** | Desconexión involuntaria (pérdida de enlace / salida de rango RF) | 2. Conectividad, autenticación y reconexión | `STATE_AUTHENTICATED` | `STATE_BONDED_DISCONNECTED` + timer `10 ms` | Ninguna (preserva emergencia/rutina) |
+| **UC-06** | Desconexión involuntaria (pérdida de enlace / salida de rango RF, `12 s`) | 2. Conectividad, autenticación y reconexión | `STATE_AUTHENTICATED` | `STATE_BONDED_DISCONNECTED` + timer `10 ms` | Ninguna (preserva emergencia/rutina) |
 | **UC-07** | Reconexión asistida por advertising conectable + iBeacon `...6001` | 2. Conectividad, autenticación y reconexión | `STATE_BONDED_DISCONNECTED` (`+10 ms` post-corte) | `STATE_AUTHENTICATED` (iBeacon apagado al conectar) | Lectura `joya/name` en RAM |
-| **UC-08** | Emergencia conectada y autenticada | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_NONE` | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` (`0x04` + retry `1 s`) | `joya/routine=0` (`1 B`), `joya/emergency=1` (`1 B`) |
-| **UC-09** | Emergencia desconectada (con `APP_ID` vs sin `APP_ID`) | 3. Rutinas de seguridad y emergencias | `STATE_BONDED_DISCONNECTED` o `STATE_UNPAIRED` | Adv activo + `EMERGENCY_PENDING_ACK` (con `APP_ID`) o `STATE_SETUP_MODE` sin fase (sin `APP_ID`) | Con `APP_ID`: `joya/routine=0`, `joya/emergency=1` |
+| **UC-08** | Emergencia conectada y autenticada | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_NONE` | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` (`0x04` + retry `1 s`) | `joya/routine_event=0` (`1 B`), `joya/emergency=1` (`1 B`) |
+| **UC-09** | Emergencia desconectada o en reposo (`suspended_idle` / `critical_idle`) | 3. Rutinas de seguridad y emergencias | `STATE_BONDED_DISCONNECTED`, `STATE_UNPAIRED` o `suspended_idle` | Adv activo + `EMERGENCY_PENDING_ACK` (con `APP_ID`) o `STATE_SETUP_MODE` sin fase (sin `APP_ID`) | Con `APP_ID`: `joya/routine_event=0`, `joya/emergency=1` |
 | **UC-10** | Emergencia sin `ACK` (progresión completa `1→2→5→10→30 s...`) | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` | Retransmisión indefinida cada `30 s` hasta `0x41`/`0x42`/desconexión | Ninguna adicional |
 | **UC-11** | `ACK` de emergencia (`0x41` → `EMERGENCY_ACKED`) | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` | `STATE_AUTHENTICATED`, `EMERGENCY_ACKED` (reintentos detenidos, modo emergencia activo) | `joya/emergency=2` (`1 B`) |
-| **UC-12** | `STOP` de emergencia (`0x42` → `EMERGENCY_NONE`) | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` o `ACKED` | `STATE_AUTHENTICATED`, `EMERGENCY_NONE` (operación normal restaurada) | `joya/routine=0`, `joya/emergency=0` (`1 B`) |
-| **UC-13** | Emergencias consecutivas y comandos `0x43` / `0x44` / `0x45` | 3. Rutinas de seguridad y emergencias | En `PENDING_ACK`, `ACKED` o `EMERGENCY_NONE` | Re-disparo desde `ACKED`, idempotencia en `PENDING_ACK`, `Follow Me` o `Friend` | `joya/emergency=1` (solo desde `ACKED`) |
-| **UC-14** | Rutina `ON` (`0x02` `COMMAND_ROUTINE`: conectado vs desconectado) | 4. Rutinas cotidianas y cola de último valor | Con `APP_ID`, `EMERGENCY_NONE` | Envío inmediato `0x02` (conectado) o pendiente en NVS (desconectado) | `joya/routine` (`0x00` o `17 B` `[0x02, app_id]`) |
-| **UC-15** | Rutina `OFF` (`0x03` `COMMAND_END_ROUTINE`: `0,5..5 s`) | 4. Rutinas cotidianas y cola de último valor | Con `APP_ID`, `EMERGENCY_NONE` | Envío inmediato `0x03` (conectado) o pendiente en NVS (desconectado) | `joya/routine` (`0x00` o `17 B` `[0x03, app_id]`) |
-| **UC-16** | Rutinas consecutivas desconectadas (*last-write-wins*) | 4. Rutinas cotidianas y cola de último valor | `STATE_BONDED_DISCONNECTED`, `EMERGENCY_NONE` | Último comando (`0x02` o `0x03`) retenido sin cola ni cancelación mutua | Sobrescritura / deduplicación `joya/routine` |
-| **UC-17** | Entrega de pendientes tras reconexión y preempción por emergencia | 4. Rutinas cotidianas y cola de último valor | `joya/routine != 0` en desconexión | Envío y limpieza tras auth, o descarte irreversible ante `EV_BTN_EMERGENCY` | `joya/routine=0` (y `joya/emergency=1` si aplica) |
-| **UC-18** | Operación estacionaria en batería normal (Nivel 0 y telemetría mV) | 5. Batería, suspensión y ciclo de energía | Arranque o régimen estacionario (`> 3000 mV`) | `battery_level = 0`, háptica permitida, muestreo cada `60 s` (`...5302`) | Ninguna |
-| **UC-19** | Transición a batería baja (Nivel 1 `<= 3000 mV`, votación `5/6`) | 5. Batería, suspensión y ciclo de energía | `battery_level = 0` | `battery_level = 1`, háptica bloqueada, notificación `0x01` en `...5301` | Ninguna |
-| **UC-20** | Transición a batería crítica (Nivel 2 `<= 2900 mV` y ventana de `5 min`) | 5. Batería, suspensión y ciclo de energía | `battery_level = 0/1` | `critical_idle = true`, `suspended_idle = true`, `STATE_UNPAIRED` (o ventana `5 min` tras `2 clics`) | Ninguna |
-| **UC-21** | Recuperación de batería (histéresis `+50 mV`, auto-wake vs manual) | 5. Batería, suspensión y ciclo de energía | `battery_level = 2` o `1` | Nivel `1` (`> 2950 mV`) o `0` (`> 3050 mV`); auto-adv si `boot_reconnect_pending` o manual con `2 clics` | Ninguna |
+| **UC-12** | `STOP` de emergencia (`0x42` → `EMERGENCY_NONE`) | 3. Rutinas de seguridad y emergencias | `STATE_AUTHENTICATED`, `EMERGENCY_PENDING_ACK` o `ACKED` | `STATE_AUTHENTICATED`, `EMERGENCY_NONE` (operación normal restaurada) | `joya/routine_event=0`, `joya/emergency=0` (`1 B`) |
+| **UC-13** | Emergencias consecutivas y comandos sociales (`0x43`, `0x44`, `0x45`) | 3. Rutinas de seguridad y emergencias | En `PENDING_ACK`, `ACKED` o `EMERGENCY_NONE` | Re-disparo desde `ACKED`, idempotencia en `PENDING_ACK`, `Follow Me`, `Friend Emergency/Routine` | `joya/emergency=1` (solo desde `ACKED`) |
+| **UC-14** | Evento de rutina *stateless* (`0x02` `COMMAND_ROUTINE`: conectado vs desconectado) | 4. Eventos de rutina con `ACK` | Con `APP_ID`, `EMERGENCY_NONE` | Envío `0x02` cada `5 s` hasta `0x46` (conectado) o pendiente en NVS (desconectado) | `joya/routine_event` (`17 B` `[0xA2, app_id]`) |
+| **UC-15** | Confirmación de rutina (`0x46` `COMMAND_ROUTINE_ACK`) y retiro de `0x03` | 4. Eventos de rutina con `ACK` | `STATE_AUTHENTICATED`, `routine.pending == true` | Cancela repetición `5 s` y limpia `joya/routine_event` (`0x00`) | `joya/routine_event=0` (`1 B` tombstone) |
+| **UC-16** | Pulsaciones repetidas de rutina sin `ACK` (slot único deduplicado) | 4. Eventos de rutina con `ACK` | `routine.pending == true` (desconectado o sin `0x46`) | Vibra localmente `200 ms` sin encolar segundo evento ni reescribir Flash | `0` escrituras adicionales en `joya/routine_event` |
+| **UC-17** | Entrega tras reconexión y preempción prioritaria por emergencia | 4. Eventos de rutina con `ACK` | `joya/routine_event` activo en desconexión | Envío `0x02` + espera `0x46` tras auth, o descarte inmediato ante `EV_BTN_EMERGENCY` | `joya/routine_event=0` (y `joya/emergency=1` si aplica) |
+| **UC-18** | Batería normal (`> 3500 mV`), telemetría mV y consulta `0x73` | 5. Batería, suspensión y ciclo de energía | Arranque o régimen estacionario (`> 3500 mV`) | `battery_level = 0`, háptica permitida, muestreo `60 s` y bajo demanda (`0x73`) | Ninguna |
+| **UC-19** | Transición a batería baja (Nivel 1 `<= 3500 mV`, votación `5/6`) | 5. Batería, suspensión y ciclo de energía | `battery_level = 0` | `battery_level = 1`, háptica bloqueada, notificación `0x01` en `...5301` | Ninguna |
+| **UC-20** | Transición a batería crítica (Nivel 2 `<= 3400 mV` y ventana de `5 min`) | 5. Batería, suspensión y ciclo de energía | `battery_level = 0/1` | `critical_idle = true`, `suspended_idle = true`, `STATE_UNPAIRED` (o ventana `5 min` tras `2` o `3+` clics) | Ninguna |
+| **UC-21** | Recuperación de batería (histéresis `+50 mV`, auto-wake vs manual) | 5. Batería, suspensión y ciclo de energía | `battery_level = 2` o `1` | Nivel `1` (`> 3450 mV`) o `0` (`> 3550 mV`); auto-adv si `boot_reconnect_pending` o emergencia, o manual `2 clics` | Ninguna |
 | **UC-22** | Suspensión lógica manual (pulsación `5..15 s`) | 5. Batería, suspensión y ciclo de energía | Cualquier estado sin OTA activa | `STATE_UNPAIRED`, `suspended_idle = true`, radio y alertas apagadas | Ninguna (conserva datos NVS) |
-| **UC-23** | Reactivación desde suspensión lógica (`EV_BTN_2_PULSE`) | 5. Batería, suspensión y ciclo de energía | `STATE_UNPAIRED`, `suspended_idle = true` | `STATE_SETUP_MODE` (`suspended_idle = false`, adv + ventana `90 s`) | Ninguna |
-| **UC-24** | Factory reset físico (pulsación `>= 15 s` + liberación + reboot) | 6. Mantenimiento, reinicios e identidad | Cualquier estado sin OTA activa | Borrado de las 4 claves NVS + `sys_reboot(SYS_REBOOT_COLD)` → **UC-01** | `settings_delete` de `routine`, `app_id`, `emergency`, `name` |
+| **UC-23** | Reactivación desde suspensión lógica (`2 clics` o emergencia `3+ clics`) | 5. Batería, suspensión y ciclo de energía | `STATE_UNPAIRED`, `suspended_idle = true` | `STATE_SETUP_MODE` (`2 clics`) o `STATE_BONDED_DISCONNECTED` (`3+ clics`) | `joya/emergency=1` solo en `3+ clics` |
+| **UC-24** | Factory reset físico (pulsación `>= 15 s` + liberación + reboot) | 6. Mantenimiento, reinicios e identidad | Cualquier estado sin OTA activa | Borrado de las 5 claves NVS + `sys_reboot(SYS_REBOOT_COLD)` → **UC-01** | `settings_delete` de `routine`, `routine_event`, `app_id`, `emergency`, `name` |
 | **UC-25** | Reinicio involuntario (fatal error, assert BT, `WDT0` o corte VBAT) | 6. Mantenimiento, reinicios e identidad | Operación activa con bloqueo o fallo | Reset hardware → `~60 s` verificación ADC → auto-adv y restauración de emergencia/rutina | Lectura `settings_load()` en re-arranque |
 | **UC-26** | Cambio de nombre personalizado (`NAME ...5201` → `"Joya de <sufijo>"`) | 6. Mantenimiento, reinicios e identidad | `STATE_AUTHENTICATED` | Nombre actualizado en RAM, GAP (`0x2A00`) y NVS; visible en próxima publicidad | Escritura `joya/name` (`9..32 B`) |
 | **UC-27** | Actualización OTA exitosa completa (`0x70` → `UPLOAD` → `TEST` → `CONFIRM`) | 7. Actualización OTA y MCUboot | `STATE_AUTHENTICATED` (imagen confirmada) | Nueva imagen ejecutándose y confirmada (`image_ok = 1`) en `slot0_partition` | Trailer MCUboot + preservación de `storage_partition` |
 | **UC-28** | Actualización OTA interrumpida (corte BLE en `UPLOAD` y reanudación) | 7. Actualización OTA y MCUboot | `UPLOAD` SMP en progreso | SMP cerrado al desconectar; reanudación por offset tras reconectar + auth + `0x70` | Escrituras parciales `stream_flash` en `slot1_partition` |
 | **UC-29** | Rollback automático de imagen OTA Test (`5 min` o fallo de boot) | 7. Actualización OTA y MCUboot | Arranque con `ota_test_boot == true` | `sys_reboot` → swap inverso MCUboot → imagen previa confirmada restaurada | Trailer MCUboot |
 | **UC-30** | Fallas de inicialización en arranque (Confirmada vs Test) | 8. Degradación controlada y manejo de fallas | Arranque en `main()` con fallo de driver | Degradación con `A0 MM` o reinicio/rollback según criticidad y modo de imagen | Depende del fallo (`0xE2` si falla `settings_load`) |
-| **UC-31** | Fallas del sistema háptico (`DRV2605` ausente o error I2C `0xE5`) | 8. Degradación controlada y manejo de fallas | Arranque o reproducción de patrón con `completion` | `P0.07=0`, `i2c0` suspendido, emisión `0xE5` y ejecución garantizada de `completion()` | Ninguna |
-| **UC-32** | Errores de persistencia Flash/NVS (`0xE1`, retención en reset y `dirty`) | 8. Degradación controlada y manejo de fallas | Escritura o borrado NVS con error | Continuidad *RAM-first*, `0xE1`, no-reboot en reset fallido y bloqueo de fuga con `pending_routine_dirty` | Intento fallido sobre `storage_partition` |
+| **UC-31** | Fallas hápticas (`0xE5`) y diagnóstico bajo demanda (`0x72` → `0xA1 RR SS`) | 8. Degradación controlada y manejo de fallas | Arranque, patrón o comando `0x72` | `P0.07=0`, `i2c0` suspendido, emisión `0xE5` / `0xA1 RR SS` y ejecución de `completion()` | Ninguna |
+| **UC-32** | Errores de persistencia Flash/NVS (`0xE1`, retención en reset y propietario) | 8. Degradación controlada y manejo de fallas | Escritura o borrado NVS con error | Continuidad *RAM-first*, `0xE1`, no-reboot en reset fallido y validación de `owner_app_id` | Intento fallido sobre `storage_partition` |
 | **UC-33** | Errores de comunicación BLE (`0xE4`) y saturación de `event_queue` (`0xE3`) | 8. Degradación controlada y manejo de fallas | Fallo HCI/GATT o `event_queue` llena (`20/20`) | Reintentos de adv (`10 ms`, `5 s`, `5 s`), liberación `bt_conn_unref`, error ATT `0x11` y autorreparación con `2 clics` | Ninguna |
 
 ---
@@ -96,14 +96,14 @@ sequenceDiagram
     MAIN->>NVS: storage_init() -> settings_load() vacío (RAM defaults)
     MAIN->>BLE: ble_driver_init() -> smp_bt_unregister() + bt_enable() + ibeacon_adv
     MAIN->>HW: button_init() + haptics_init() + battery_init()
-    HW-->>MAIN: Lectura SAADC inicial > 3000 mV -> haptics_set_allowed(true)
+    HW-->>MAIN: Lectura SAADC inicial > 3500 mV -> haptics_set_allowed(true)
     MAIN->>MAIN: battery_monitor_start() + diagnostics_finish_init(A0 1F) + wdt_guard_main_ready()
     MAIN->>HW: t=0 s muestra disparadora -> t=10..60 s (6 muestras SAADC)
     MAIN->>FSM: EV_BATTERY_NORMAL (t ≈ 60 s, 6/6 votos)
     FSM->>FSM: battery_level=0, boot_reconnect_pending=false (Permanece STATE_UNPAIRED sin radio)
 
     Note over USR,APP: UC-02: Configuración inicial (Setup y provisión de APP_ID)
-    USR->>HW: Doble clic corto (<500 ms c/u, pausa <900 ms)
+    USR->>HW: Doble clic (<5000 ms c/u, pausa <900 ms)
     HW->>MAIN: GPIOTE IRQ -> debounce_work (50 ms) x4 -> click_window_work (900 ms)
     MAIN->>FSM: EV_BTN_2_PULSE
     FSM->>BLE: start_advertising_with_ibeacon(true) -> "Joya Setup" (sin iBeacon)
@@ -131,8 +131,8 @@ sequenceDiagram
 
 1. **Precondiciones del sistema**:
    - Imagen de aplicación firmada y **confirmada** (`image_ok = 0x01`) en `slot0_partition` (`0x0000C000..0x00043000`), verificada criptográficamente por `MCUboot` (`SHA-256` + `RSA-2048` con `CONFIG_BOOT_VALIDATE_SLOT0=y`).
-   - Partición `storage_partition` (`0x0007A000..0x00080000`, `24 KiB` = 6 sectores físicos de `4 KiB`) virgen o recién borrada: no existen entradas válidas para `joya/app_id`, `joya/emergency`, `joya/routine` ni `joya/name`.
-   - Celda de batería conectada con tensión nominal sana (`VBAT > 3000 mV`, p. ej. `3850 mV`) y botón `P0.13` en reposo eléctrico (`3,3 V` vía pull-up interno).
+   - Partición `storage_partition` (`0x0007A000..0x00080000`, `24 KiB` = 6 sectores físicos de `4 KiB`) virgen o recién borrada: no existen entradas válidas para `joya/app_id`, `joya/emergency`, `joya/routine_event` ni `joya/name`.
+   - Celda de batería conectada con tensión nominal sana (`VBAT > 3500 mV`, p. ej. `3850 mV`) y botón `P0.13` en reposo eléctrico (`3,3 V` vía pull-up interno).
 
 2. **Acciones de la usuaria / estímulo externo**:
    - Inserción de batería o aplicación por primera vez de alimentación `VDD`/`VBAT` en línea de ensamble o al desembalar el producto (Power-On Reset, `POR`), sin presionar el botón.
@@ -145,7 +145,7 @@ sequenceDiagram
    - Una conversión síncrona inicial `SAADC` en `AIN7` (`P0.31`) durante `battery_init()`, seguida de 1 muestra disparadora en `t ≈ 0 s` y 6 muestras de verificación separadas `10 s` (`t = 10, 20, 30, 40, 50, 60 s`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Antes de `main()` (arranque del kernel Zephyr)**: se instancia `fsm_thread_id` (prioridad `5`, [src/app_state.c](../../src/app_state.c#L36)), que inicializa los 4 *work items* diferibles de la FSM y queda bloqueado en `k_msgq_get(&event_queue, &entry, K_FOREVER)` ([src/app_state.c](../../src/app_state.c#L356-L365)). `MCUmgr` auto-registra inicialmente el transporte SMP BT durante `SYS_INIT`.
+   - **Antes de `main()` (arranque del kernel Zephyr)**: se instancia `fsm_thread_id` (prioridad `5`, [src/app_state.c](../../src/app_state.c#L37)), que inicializa los 5 *work items* diferibles de la FSM y queda bloqueado en `k_msgq_get(&event_queue, &entry, K_FOREVER)`. `MCUmgr` auto-registra inicialmente el transporte SMP BT durante `SYS_INIT`.
    - **Hilo `main` (prioridad `0`, [src/main.c](../../src/main.c#L11-L89))**:
      1. `wdt_guard_init()` ([src/wdt_guard.c](../../src/wdt_guard.c#L84-L107)): instala el canal `0` en `WDT0`, ejecuta `wdt_setup(wdt, WDT_OPT_PAUSE_HALTED_BY_DBG)`, comprueba `wdt_registers_match()` y programa `guard_work` a `10000 ms` (sin alimentar aún porque `main_ready == 0`).
      2. `ota_test_boot = !boot_is_img_confirmed()` evalúa a `false` ([src/main.c](../../src/main.c#L13)).
@@ -153,7 +153,7 @@ sequenceDiagram
      4. `ble_driver_init()` ([src/ble_driver.c](../../src/ble_driver.c#L494-L517)): invoca `ota_access_init()` ([src/ota_access.c](../../src/ota_access.c#L83-L94), que ejecuta **`smp_bt_unregister()` antes de `bt_enable()`** para ocultar la superficie OTA), habilita el stack BLE (`bt_enable(NULL)`), y crea/configura el conjunto publicitario `ibeacon_adv` sin iniciarlo. Registra `DIAG_INIT_BLE` (`0x01`).
      5. `button_init()` ([src/button.c](../../src/button.c#L157-L200)): configura `P0.13`, captura `last_stable_pressed = false` y habilita `GPIOTE`. Registra `DIAG_INIT_BUTTON` (`0x02`).
      6. `haptics_init()` ([src/haptics.c](../../src/haptics.c#L485-L580)): energiza `P0.07`, detecta `DRV2605` en `0x5A` (o `0x5B`), configura motor ERM en lazo abierto con `OD_CLAMP = 0x72` (`~2,5 V`), y llama `drv2605_idle()` (standby, `P0.07 = 0`, `PM_DEVICE_ACTION_SUSPEND` en `i2c0`). Nota *(d)*: el bloque comentado en [src/main.c](../../src/main.c#L68-L74) muestra que una vibración de arranque (`HAPTICS_PATTERN_ACK_CONNECTION`) fue deliberadamente desactivada. Registra `DIAG_INIT_HAPTIC` (`0x08`).
-     7. `battery_init()` ([src/battery.c](../../src/battery.c#L45-L72)): configura `SAADC` y toma una lectura inmediata; al ser `voltage_mv > 3000`, habilita tempranamente la háptica (`haptics_set_allowed(true)`) sin alterar la FSM. Acto seguido, `battery_monitor_start()` agenda `battery_monitor_work` con `K_NO_WAIT`. Registra `DIAG_INIT_BATTERY` (`0x10`).
+     7. `battery_init()` ([src/battery.c](../../src/battery.c#L45-L72)): configura `SAADC` y toma una lectura inmediata; al ser `voltage_mv > 3500`, habilita tempranamente la háptica (`haptics_set_allowed(true)`) sin alterar la FSM. Acto seguido, `battery_monitor_start()` agenda `battery_monitor_work` con `K_NO_WAIT`. Registra `DIAG_INIT_BATTERY` (`0x10`).
      8. `diagnostics_finish_init()` ([src/diagnostics.c](../../src/diagnostics.c#L46-L50)) sella el mensaje `A0 1F`, `wdt_guard_main_ready()` ([src/wdt_guard.c](../../src/wdt_guard.c#L109-L116)) marca `main_ready = 1` y dispara el primer `wdt_feed()` inmediato en `sysworkq`, y `main()` duerme en `k_sleep(K_FOREVER)`.
    - **Hilo `sysworkq` → `fsm_thread_id` (`t ≈ 0..60 s`)**:
      - En `t ≈ 0 s`, `battery_monitor_work_handler()` ([src/battery.c](../../src/battery.c#L210-L304)) observa `was_verifying == false` y `battery_classify(voltage_mv) (0) != confirmed_level (-1)` → activa `verifying = true`, `verification_count = 0`, `votes = {0,0,0}` y se reprograma a `10 s`.
@@ -162,7 +162,7 @@ sequenceDiagram
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: permanece en `STATE_UNPAIRED`.
-   - `is_app_id_empty() == true`, `joya_emergency_phase = EMERGENCY_NONE (0)`, `joya_pending_routine = 0`, `joya_name = "Joya"`.
+   - `is_app_id_empty() == true`, `joya_emergency_phase = EMERGENCY_NONE (0)`, `joya_pending_routine_event = false`, `joya_name = "Joya"`.
    - `suspended_idle = false`, `critical_idle = false`, `critical_window_open = false`.
    - `battery_level`: `-1` (`t = 0..60 s`) → `0` (`t ≈ 60 s`); `boot_battery_seen`: `false → true`; `boot_reconnect_pending = false`.
    - `haptics_ready = true`, `haptics_allowed = 1` (desde `battery_init()` en `t ≈ 0 s`).
@@ -192,18 +192,18 @@ sequenceDiagram
    - Unidad en estado de fábrica tras **UC-01**: `current_state == STATE_UNPAIRED`, `is_app_id_empty() == true`, `suspended_idle == false`, `haptics_allowed == 1` (ya sea antes o después de los `60 s` iniciales gracias a la lectura rápida en `battery_init()`).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria realiza un **doble clic corto** en el botón físico (`2` pulsaciones de duración `< 500 ms` separadas por `< 900 ms`), abre la aplicación móvil de Joya, selecciona el dispositivo `"Joya Setup"` y completa el registro de cuenta/dispositivo.
+   - La usuaria realiza un **doble clic** en el botón físico (`2` pulsaciones de duración `< 5000 ms` separadas por `< 900 ms`), abre la aplicación móvil de Joya, selecciona el dispositivo `"Joya Setup"` y completa el registro de cuenta/dispositivo.
 
 3. **Eventos de hardware e interrupciones**:
    - `4` interrupciones `GPIOTE` en `P0.13` (bajada-subida del clic 1 y bajada-subida del clic 2).
    - Activación de `P0.07 = 1` y reanudación de `TWIM0` (`i2c0`) dos veces: al entrar en modo Setup (`800 ms`) y al confirmar la provisión (`900 ms`).
-   - Actividad de radio BLE `2,4 GHz` (advertising Legacy en canales 37/38/39 cada `100..150 ms`, establecimiento de enlace `CONNECT_IND` y transacciones L2CAP/ATT).
+   - Actividad de radio BLE `2,4 GHz` a `+4 dBm` (advertising Legacy en canales 37/38/39 cada `100..150 ms`, establecimiento de enlace `CONNECT_IND` y transacciones L2CAP/ATT).
    - Programación de palabra/registro en Flash interna (`NVMC`) sobre `storage_partition` al guardar `joya/app_id`.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    - **Detección del doble clic (`ISR` → `sysworkq` → `fsm_thread_id`)**:
-     1. Cada flanco en `P0.13` ejecuta `button_isr_handler()` ([src/button.c](../../src/button.c#L54-L63)), que reprograma `debounce_work` a `50 ms` (`DEBOUNTE_TIME_MS`).
-     2. En cada liberación corta (`press_time_ms < 500 ms`), `debounce_work_handler()` ([src/button.c](../../src/button.c#L65-L136)) incrementa `pulse_count` (`1`, luego `2`) y reprograma `click_window_work` a `900 ms` (`CLICK_WINDOW_MS`).
+     1. Cada flanco en `P0.13` ejecuta `button_isr_handler()` ([src/button.c](../../src/button.c)), que reprograma `debounce_work` a `50 ms` (`DEBOUNTE_TIME_MS`).
+     2. En cada liberación (`press_time_ms < 5000 ms`), `debounce_work_handler()` incrementa `pulse_count` (`1`, luego `2`) y reprograma `click_window_work` a `900 ms` (`CLICK_WINDOW_MS`).
      3. Transcurridos `900 ms` desde la segunda liberación sin un tercer clic, `click_window_work_handler()` ([src/button.c](../../src/button.c#L138-L155)) lee y resetea atómicamente `count = 2` y encola `EV_BTN_2_PULSE`.
    - **Entrada a `STATE_SETUP_MODE` (`fsm_thread_id`)**:
      4. `process_event()` llega al `switch (current_state)` en `case STATE_UNPAIRED:` ([src/app_state.c](../../src/app_state.c#L887-L892)) e invoca `start_setup_from_idle()` ([src/app_state.c](../../src/app_state.c#L165-L175)).
@@ -225,15 +225,15 @@ sequenceDiagram
    - `current_conn_authenticated`: `false → true`; `notify_enabled`: `false → true`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Al entrar en `STATE_SETUP_MODE`: `HAPTICS_PATTERN_SETUP_MODE` = `[700 ms @ 100, 100 ms @ 0]` (`800 ms` totales, vibración continua media-larga, [src/haptics.c](../../src/haptics.c#L59-L62)).
-   - Al completar provisión: `HAPTICS_PATTERN_ACK_CONNECTION` = `3 × [200 ms @ 100, 100 ms @ 0]` (`900 ms` totales, triple pulso rítmico, [src/haptics.c](../../src/haptics.c#L64-L71)).
+   - Al entrar en `STATE_SETUP_MODE`: `HAPTICS_PATTERN_SETUP_MODE` = `[700 ms @ 127, 100 ms @ 0]` (`800 ms` totales, vibración continua media-larga, [src/haptics.c](../../src/haptics.c)).
+   - Al completar provisión: `HAPTICS_PATTERN_ACK_CONNECTION` = `3 × [200 ms @ 127, 100 ms @ 0]` (`900 ms` totales, triple pulso rítmico, **exclusivo de esta provisión inicial** en `v2.4.0`).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - **Advertising**: PDU `ADV_IND` conectable (`BT_LE_ADV_OPT_ONE_TIME | BT_LE_ADV_OPT_USE_NAME`), intervalo `100..150 ms`, `AD Flags = 0x06` y Complete Local Name `"Joya Setup"`. **Sin iBeacon** *(a)*.
-   - **Orden obligatorio de handshaking GATT**:
-     1. `Write Request` (`0x01 0x00` LE) al `CCC` de `TX` (`...5001`). *(Si la app escribiera `RX_AUTH` antes de habilitar `CCC` de `TX`, el evento llegaría en `STATE_WAITING_NOTIFICATION_ENABLE` y sería ignorado intencionalmente según [src/app_state.c](../../src/app_state.c#L910-L915)).*
+   - **Orden flexible de handshaking GATT (`v2.4.0`)**:
+     1. `Write Request` (`0x01 0x00` LE) al `CCC` de `TX` (`...5001`). *(Si la app escribiera `RX_AUTH` **antes** de habilitar `CCC` de `TX`, en `v2.4.0` `STATE_WAITING_NOTIFICATION_ENABLE` transiciona a `STATE_SETUP_WAITING_IDENTIFIER` y utiliza `__fallthrough` para autenticar inmediatamente marcando `auth_ack_pending = true`, entregando `0x05` y los eventos pendientes en cuanto llega `EV_BLE_NOTIFY_ENABLED`).*
      2. Opcionalmente `Write Request` (`0x01 0x00`) a los `CCC` de `BATTERY_CHANGE` (`...5301`), `BATTERY_MEASUREMENT` (`...5302`) y `DIAGNOSTICS` (`...5202`).
-     3. `Write Request` o `Write Without Response` en `RX_AUTH` (`...5101`) con `16 B` exactos (p. ej. `00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F`). Nota *(a)*: un `APP_ID` compuesto por 16 ceros exactos (`00..00`) sería rechazado silenciosamente en [src/app_state.c](../../src/app_state.c#L932) porque `is_app_id_empty()` seguiría devolviendo `true`.
+     3. `Write Request` o `Write Without Response` en `RX_AUTH` (`...5101`) con `16 B` exactos (p. ej. `00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F`). Nota *(a)*: un `APP_ID` compuesto por 16 ceros exactos (`00..00`) sería rechazado silenciosamente porque `is_app_id_empty()` seguiría devolviendo `true`.
      4. Recepción de `Notify` en `TX` (`...5001`): `05` (`COMMAND_ACK`), `Notify` en `DIAGNOSTICS` (`...5202`): `A0 1F` (si se suscribió) y `Notify` en `BATTERY_CHANGE` (`...5301`): `00` (si `battery_level == 0` ya fue confirmado y se suscribió).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
@@ -280,10 +280,10 @@ sequenceDiagram
     BLE->>FSM: EV_APP_IDENTIFIER_RECEIVED
     FSM->>BLE: check_app_id() == 0 -> STATE_AUTHENTICATED + ble_mark_authenticated_conn()
     BLE-->>APP: Notify DIAGNOSTICS = A0 1F
-    FSM-->>APP: Notify TX = 0x05 (COMMAND_ACK) + BATTERY_CHANGE = 0x00 + pendientes
+    FSM-->>APP: Notify TX = 0x05 (COMMAND_ACK silencioso) + BATTERY_CHANGE = 0x00 + pendientes
 
     Note over FSM,APP: UC-06 / UC-07: Pérdida RF y reconexión asistida por iBeacon ...6001
-    APP--xBLE: Salida de rango RF (> 6,0 s supervision timeout, HCI 0x08)
+    APP--xBLE: Salida de rango RF (> 12,0 s supervision timeout, HCI 0x08)
     BLE->>FSM: on_disconnected() limpia sesión/SMP -> EV_BLE_DISCONNECTED
     FSM->>FSM: STATE_BONDED_DISCONNECTED + schedule_advertising_restart(10 ms)
     FSM->>BLE: EV_BLE_RESTART_ADVERTISING (+10 ms) -> start_advertising_with_ibeacon(false)
@@ -298,7 +298,7 @@ sequenceDiagram
    - Unidad ya provisionada en NVS (`!is_app_id_empty() == true`, nombre `"Joya"` o `"Joya de <sufijo>"`), imagen confirmada (`boot_is_img_confirmed() == true`), sin conexión activa (`current_conn == NULL`) y batería sana (`battery_level` en vía de confirmación `0`/`1` tras arranque, o ya confirmada).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - **Subcaso 3A (Automático post-encendido, introducido en `c1128e5`)**: ninguna acción de la usuaria; la joya arranca y espera a que el monitor de batería confirme la primera medición a los `~60 s`.
+   - **Subcaso 3A (Automático post-encendido)**: ninguna acción de la usuaria; la joya arranca y espera a que el monitor de batería confirme la primera medición a los `~60 s`.
    - **Subcaso 3B (Manual anticipado o desde reposo `STATE_UNPAIRED`)**: la usuaria ejecuta `2 clics` (`EV_BTN_2_PULSE`) antes de los `60 s` (o tras un timeout previo de `STATE_SETUP_MODE`).
    - **Subcaso 3C (Reintento manual en `STATE_BONDED_DISCONNECTED`)**: la usuaria ejecuta `2 clics` cuando la unidad ya estaba en `STATE_BONDED_DISCONNECTED` (p. ej. si los 3 reintentos automáticos de advertising hubieran fallado).
    - A continuación, el teléfono dentro del alcance RF inicia la conexión BLE.
@@ -326,7 +326,7 @@ sequenceDiagram
 7. **Tramas BLE e interacción con la app móvil**:
    - **Set 0 (Legacy conectable)**: nombre `"Joya"` (o `"Joya de <sufijo>"`), Flags `0x06`, intervalo `100..150 ms`.
    - **Set 1 (`ibeacon_adv`)**: PDU no conectable, intervalo `1,0..1,2 s`, UUID `a407e00a-00c1-464d-9173-2cb8be586001`, Major `1`, Minor `1`, TxPower `0xC8` (`-56 dBm`).
-   - Al conectar, el periférico propone parámetros preferidos GAP (`CONFIG_BT_GAP_PERIPHERAL_PREF_PARAMS=y`, [prj.conf](../../prj.conf#L58-L66)): `min_int = 45 ms` (`36 × 1,25 ms`), `max_int = 90 ms` (`72 × 1,25 ms`), `latency = 4`, `timeout = 6000 ms` (`600 × 10 ms`), diseñados explícitamente para cumplir las *Accessory Design Guidelines* de Apple iOS *(b)*.
+   - Al conectar, el periférico propone parámetros preferidos GAP (`CONFIG_BT_GAP_PERIPHERAL_PREF_PARAMS=y`, [prj.conf](../../prj.conf#L58-L66)): `min_int = 45 ms` (`36 × 1,25 ms`), `max_int = 90 ms` (`72 × 1,25 ms`), `latency = 4`, `timeout = 12000 ms` (`1200 × 10 ms`), priorizando en `v2.4.0` mayor tolerancia frente a desvanecimientos RF por obstrucción corporal *(b)*.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
    - Ninguna operación en Flash (usa `joya_app_id` y `joya_name` cacheados en SRAM).
@@ -350,47 +350,45 @@ sequenceDiagram
 
 3. **Eventos de hardware e interrupciones**:
    - Interrupciones de radio BLE (`RADIO` / `RTC0`) por intercambio de paquetes ATT/GATT.
-   - Activación de `P0.07 = 1` y bus `TWIM0` (`100 kHz`) para reproducir `HAPTICS_PATTERN_ACK_CONNECTION` (`900 ms`, si `battery_level == 0`).
-   - Escritura en Flash (`storage_partition`) **únicamente** si existía una rutina pendiente que se despacha con éxito y requiere grabar su tombstone `0x00`.
+   - Sin activación háptica en reconexiones normales (solo activaría `P0.07` / `TWIM0` si existía `EMERGENCY_PENDING_ACK` pendiente de entrega y `battery_level == 0`).
+   - Escritura en Flash (`storage_partition`) **únicamente** cuando posteriormente la app confirme con `0x46` una rutina pendiente (`0x00` en `"joya/routine_event"`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    1. **Suscripción de `CCC` (`BT RX` → `fsm_thread_id`)**:
-      - La app habilita `CCC` en `TX` (`...5001`) → `on_ccc_changed()` fija `notify_enabled = true` y encola `EV_BLE_NOTIFY_ENABLED` → `process_event()` avanza a `STATE_SETUP_WAITING_IDENTIFIER` ([src/app_state.c](../../src/app_state.c#L916-L919)).
+      - La app habilita `CCC` en `TX` (`...5001`) → `on_ccc_changed()` fija `notify_enabled = true` y encola `EV_BLE_NOTIFY_ENABLED` → `process_event()` avanza a `STATE_SETUP_WAITING_IDENTIFIER` ([src/app_state.c](../../src/app_state.c)). *(Si `RX_AUTH` llegó antes de `EV_BLE_NOTIFY_ENABLED`, `STATE_WAITING_NOTIFICATION_ENABLE` cae con `__fallthrough` a `STATE_SETUP_WAITING_IDENTIFIER`, autentica la sesión y marca `auth_ack_pending = true` para despachar `0x05` y `send_pending_after_auth()` en cuanto llegue `EV_BLE_NOTIFY_ENABLED` o el reintento de `200 ms` en `auth_delivery_retry_work`).*
       - Si la app habilita `CCC` en `BATTERY_CHANGE` (`...5301`), `BATTERY_MEASUREMENT` (`...5302`) y `DIAGNOSTICS` (`...5202`) *antes* de enviar `APP_ID`, las notificaciones iniciales aún no salen porque `current_conn_authenticated` sigue siendo `false` y `current_state != STATE_AUTHENTICATED`.
    2. **Validación del `APP_ID` (`BT RX` → `fsm_thread_id`)**:
       - La app escribe los `16 B` en `RX_AUTH` (`...5101`) → `on_rx_auth_write_handler()` encola `EV_APP_IDENTIFIER_RECEIVED`.
-      - En [src/app_state.c](../../src/app_state.c#L954-L973), `is_app_id_empty()` es `false`, `ble_is_current_conn(entry->conn)` es `true` y `check_app_id(entry->app_id, storage_get_app_id())` ejecuta `memcmp(..., 16) == 0` ([src/app_comm.c](../../src/app_comm.c#L70-L72)).
-   3. **Cascada exacta de despacho post-autenticación ([src/app_state.c](../../src/app_state.c#L962-L973))**:
+      - En [src/app_state.c](../../src/app_state.c), `is_app_id_empty()` es `false`, `ble_is_current_conn(entry->conn)` es `true` y `check_app_id(entry->app_id, storage_get_app_id())` ejecuta `memcmp(..., 16) == 0` ([src/app_comm.c](../../src/app_comm.c)).
+   3. **Cascada exacta de despacho post-autenticación ([src/app_state.c](../../src/app_state.c))**:
       - **Paso A**: `current_state = STATE_AUTHENTICATED;`
-      - **Paso B**: `ble_mark_authenticated_conn(entry->conn)` ([src/ble_driver.c](../../src/ble_driver.c#L546-L559)) fija `current_conn_authenticated = true` bajo `conn_mutex` y llama `diagnostics_request_init_notification()` ([src/diagnostics.c](../../src/diagnostics.c#L58-L70)). Si `diagnostics_notify_enabled` ya era `true`, agenda `diagnostics_work` en `sysworkq`, el cual notifica los `2 B` de estado de boot (`A0 1F`) en `...5202`. *(Si la app suscribe `DIAGNOSTICS` después de autenticar, `on_diagnostics_ccc_changed()` en [src/ble_driver.c](../../src/ble_driver.c#L194-L203) dispara exactamente esa misma notificación en ese instante).*
-      - **Paso C**: `ble_send_event_for_conn(entry->conn, COMMAND_ACK)` notifica `0x05` en `TX` (`...5001`).
-      - **Paso D**: `notify_current_battery_level()` ([src/app_state.c](../../src/app_state.c#L49-L54)): si `battery_level >= 0` y `battery_change_notify_enabled == true`, notifica `1 B` (`0x00`, `0x01` o `0x02`) en `BATTERY_CHANGE` (`...5301`). *(Si la app suscribe `BATTERY_CHANGE` después de autenticar, `on_battery_change_ccc_changed()` encola `EV_BLE_BATTERY_NOTIFY_ENABLED` y [src/app_state.c](../../src/app_state.c#L483-L485) envía el nivel en ese momento).*
-      - **Paso E**: `send_pending_after_auth()` ([src/app_state.c](../../src/app_state.c#L245-L253)): si `joya_emergency_phase == EMERGENCY_PENDING_ACK`, lanza `emergency_restart_alerts()` (`0x04` en `TX` + retry `1 s`) e invoca `haptics_play(HAPTICS_PATTERN_EMERGENCY_START)`; en caso contrario, llama `send_pending_routine()` (`0x02` o `0x03` en `TX` + tombstone `0` en NVS).
-      - **Paso F**: `haptics_play(HAPTICS_PATTERN_ACK_CONNECTION)` ([src/app_state.c](../../src/app_state.c#L972)).
-
-   > **Hallazgo de implementación sobre el orden de las líneas 971–972 ([src/app_state.c](../../src/app_state.c#L971-L972))** *(a)*: En re-autenticación de una unidad ya vinculada, `send_pending_after_auth()` se invoca en la línea `971` e inmediatamente después `haptics_play(HAPTICS_PATTERN_ACK_CONNECTION)` en la línea `972`. Si había una emergencia pendiente (`EMERGENCY_PENDING_ACK`), `send_pending_after_auth()` inicia `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms`), pero microsegundos después la línea `972` cancela sincrónicamente `haptics_pattern_work` ([src/haptics.c](../../src/haptics.c#L638)) y lo reemplaza por `HAPTICS_PATTERN_ACK_CONNECTION` (`3 × 200 ms`). El comando BLE crítico `0x04` y sus reintentos **no** se ven afectados en absoluto, pero la vibración percibida al reconectar es la de conexión (`3 × 200 ms`) en vez de la de emergencia (`2000 ms`).
+      - **Paso B**: `ble_mark_authenticated_conn(entry->conn)` ([src/ble_driver.c](../../src/ble_driver.c)) fija `current_conn_authenticated = true` bajo `conn_mutex` y llama `diagnostics_request_init_notification()` ([src/diagnostics.c](../../src/diagnostics.c)). Si `diagnostics_notify_enabled` ya era `true`, agenda `diagnostics_work` en `sysworkq`, el cual notifica los `2 B` de estado de boot (`A0 1F`) en `...5202`.
+      - **Paso C**: Si `ble_commands_subscribed_for_conn(entry->conn)` es verdadero, `ble_send_event_for_conn(entry->conn, COMMAND_ACK)` notifica `0x05` en `TX` (`...5001`); si devuelve error transitorio o aún no estaba suscrito, fija `auth_ack_pending = true` y agenda `auth_delivery_retry_work` a `200 ms`.
+      - **Paso D**: `notify_current_battery_level()`: si `battery_level >= 0` y `battery_change_notify_enabled == true`, notifica `1 B` (`0x00`, `0x01` o `0x02`) en `BATTERY_CHANGE` (`...5301`).
+      - **Paso E**: `send_pending_after_auth()`: si `joya_emergency_phase == EMERGENCY_PENDING_ACK`, lanza `emergency_restart_alerts()` (`0x04` en `TX` + retry `1 s`) e invoca `haptics_play(HAPTICS_PATTERN_EMERGENCY)`; en caso contrario, si `routine.pending == true`, llama `send_pending_routine()` (`0x02` en `TX` + repetición cada `5 s` en `auth_delivery_retry_work` hasta recibir `0x46`).
+      - **Paso F**: **Reconexión silenciosa** (`//haptics_play(HAPTICS_PATTERN_ACK_CONNECTION);` comentado en [src/app_state.c](../../src/app_state.c#L1129)): en `v2.4.0` las reconexiones no vibran, evitando molestias por microcortes RF cotidianos y **preservando íntegra la vibración `HAPTICS_PATTERN_EMERGENCY` (`2000 ms`)** cuando se reconecta con una emergencia pendiente.
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: `STATE_WAITING_NOTIFICATION_ENABLE` → `STATE_SETUP_WAITING_IDENTIFIER` → `STATE_AUTHENTICATED`.
-   - `current_conn_authenticated`: `false → true`.
-   - `ble_diagnostics_session()` pasa de `0` a `diagnostics_session_epoch` (`!= 0`), habilitando también errores en tiempo real `0xE1..0xE5` si el `CCC` de `...5202` está activo.
+   - `current_conn_authenticated`: `false → true`; `auth_ack_pending`: `false` (tras enviar `0x05`).
+   - `ble_diagnostics_session()` pasa de `0` a `diagnostics_session_epoch` (`!= 0`), habilitando también `0xA1 RR SS` y errores `0xE1..0xE5` si el `CCC` de `...5202` está activo.
 
 6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_ACK_CONNECTION`: `3 × [200 ms @ 100, 100 ms @ 0]` (`900 ms` totales), condicionado a `haptics_allowed == 1` (`battery_level == 0`).
+   - **Sin vibración** en reconexión normal; vibra `HAPTICS_PATTERN_EMERGENCY` (`2000 ms @ 127`) únicamente si había una emergencia en `EMERGENCY_PENDING_ACK` y `haptics_allowed == 1`.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Entrada: `CCC` writes (`01 00`) + `Write` en `RX_AUTH` (`...5101`) de `16 B` (`00 01 ... 0F`).
    - Salida automática desde Joya:
-     - `TX` (`...5001`): `05` (`COMMAND_ACK`), seguido opcionalmente de `04` (`COMMAND_EMERGENCY`) o `02`/`03` (`COMMAND_ROUTINE` / `COMMAND_END_ROUTINE`).
+     - `TX` (`...5001`): `05` (`COMMAND_ACK`), seguido opcionalmente de `04` (`COMMAND_EMERGENCY`) o `02` (`COMMAND_ROUTINE`).
      - `BATTERY_CHANGE` (`...5301`): `00`, `01` o `02` (si `battery_level >= 0` y suscripto).
      - `DIAGNOSTICS` (`...5202`): `A0 1F` (en arranque sano con los 5 bits activos, si suscripto).
-     - `BATTERY_MEASUREMENT` (`...5302`): `2 B` LE en mV en la siguiente ejecución periódica de `battery_monitor_work`.
+     - `BATTERY_MEASUREMENT` (`...5302`): `2 B` LE en mV en la siguiente ejecución periódica de `battery_monitor_work` (o al recibir `0x73`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Comparación contra `joya_app_id` en RAM; escritura de `1 B` (`0x00`) en `joya/routine` solo si se entregó una rutina pendiente.
+   - Comparación contra `joya_app_id` en RAM; si se despachó `0x02`, `"joya/routine_event"` se mantiene hasta recibir `0x46` (**UC-15**).
 
 9. **Temporizadores y *work items* involucrados**:
-   - `diagnostics_work` (envío asíncrono de `A0 MM`), `haptics_pattern_work` (`900 ms`), y `emergency_retry_work` (`1000 ms` si había `EMERGENCY_PENDING_ACK`).
+   - `diagnostics_work` (`A0 MM`), `auth_delivery_retry_work` (`200 ms` si falló TX o `5000 ms` si envió `0x02`), y `emergency_retry_work` (`1000 ms` si había `EMERGENCY_PENDING_ACK`).
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
     - **Estado final**: sesión autenticada plena (`STATE_AUTHENTICATED`), apta para comandos bidireccionales, configuración de nombre y apertura dinámica de OTA SMP.
@@ -416,17 +414,17 @@ sequenceDiagram
      2. En `process_event()` ([src/app_state.c](../../src/app_state.c#L960-L982)), `check_app_id(entry->app_id, storage_get_app_id())` retorna `!= 0`.
      3. Entra en la rama `else` ([src/app_state.c](../../src/app_state.c#L974-L982)) e invoca `ble_send_event_for_conn(entry->conn, COMMAND_NACK)` ([src/ble_driver.c](../../src/ble_driver.c#L662-L679)). Obsérvese por qué existe `ble_send_event_for_conn()` separada de `ble_send_event_authenticated()`: permite enviar `0x06` sobre la conexión actual con `notify_enabled == true` **sin** marcar `current_conn_authenticated = true`.
    - **Bloqueo de operaciones privilegiadas mientras no autentica**:
-     - Cualquier escritura en `RX` (`0x41..0x44`, `0x70`, `0x71`) es descartada en los filtros de `process_event()` ([src/app_state.c](../../src/app_state.c#L396-L400) y [src/app_state.c](../../src/app_state.c#L704-L705)) porque `!ble_is_authenticated_conn(entry->conn)`.
-     - Cualquier escritura en `NAME` (`...5201`) falla con `BT_ATT_ERR_AUTHORIZATION` (`0x08`, [src/ble_driver.c](../../src/ble_driver.c#L279-L281)).
-     - Cualquier lectura en `DIAGNOSTICS` (`...5202`) falla con `BT_ATT_ERR_AUTHORIZATION` (`0x08`, [src/ble_driver.c](../../src/ble_driver.c#L352-L354)). *(Excepción documentada en [10_authentication.md](10_authentication.md) y [17_security_privacy.md](17_security_privacy.md): `on_name_read()` en [src/ble_driver.c](../../src/ble_driver.c#L322-L345) sí permite leer el sufijo del nombre sin exigir autenticación, dado que el nombre completo ya es público en los paquetes de advertising).*
-   - **Recuperación en la misma conexión**: como `current_state` permanece en `STATE_SETUP_WAITING_IDENTIFIER` y el enlace no fue cerrado, cuando la app escribe los `16 B` correctos (`00 01 ... 0F`), se ejecuta íntegramente **UC-04** (`0x05` `COMMAND_ACK`, vibración y despacho de pendientes).
+     - Cualquier escritura en `RX` (`0x41..0x46`, `0x70..0x73`) es descartada en los filtros de `process_event()` ([src/app_state.c](../../src/app_state.c)) porque `!ble_is_authenticated_conn(entry->conn)`.
+     - Cualquier escritura en `NAME` (`...5201`) falla con `BT_ATT_ERR_AUTHORIZATION` (`0x08`, [src/ble_driver.c](../../src/ble_driver.c)).
+     - Cualquier lectura en `DIAGNOSTICS` (`...5202`) falla con `BT_ATT_ERR_AUTHORIZATION` (`0x08`). *(Excepción documentada en [10_authentication.md](10_authentication.md) y [17_security_privacy.md](17_security_privacy.md): `on_name_read()` sí permite leer el sufijo del nombre sin exigir autenticación, dado que el nombre completo ya es público en los paquetes de advertising).*
+   - **Recuperación en la misma conexión**: como `current_state` permanece en `STATE_SETUP_WAITING_IDENTIFIER` y el enlace no fue cerrado, cuando la app escribe los `16 B` correctos (`00 01 ... 0F`), se ejecuta íntegramente **UC-04** (`0x05` `COMMAND_ACK` y despacho de pendientes).
 
 5. **Transiciones de estado y banderas**:
    - En el fallo: `current_state` permanece invariante en `STATE_SETUP_WAITING_IDENTIFIER`; `current_conn_authenticated` permanece en `false`.
    - En la recuperación: `STATE_SETUP_WAITING_IDENTIFIER` → `STATE_AUTHENTICATED`, `current_conn_authenticated = true`.
 
 6. **Acciones locales y patrones hápticos**:
-   - **Ninguna vibración en `COMMAND_NACK`** *(b) Intención de diseño: un intento de acceso no autorizado en el entorno físico cercano no molesta ni alerta erróneamente a la portadora*. Vibra `HAPTICS_PATTERN_ACK_CONNECTION` únicamente tras la recuperación exitosa.
+   - **Ninguna vibración en `COMMAND_NACK` ni en la reconexión** *(b) Intención de diseño: un intento de acceso no autorizado ni las reconexiones normales molestan a la portadora*.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Intento fallido: `Write RX_AUTH` (`FF EE ... 00`) → `Notify TX` (`...5001`) = `06` (`COMMAND_NACK`).
@@ -452,34 +450,34 @@ sequenceDiagram
    - La usuaria se aleja del teléfono superando el alcance de radiofrecuencia, apaga el Bluetooth del móvil o el teléfono se apaga sin enviar `LL_TERMINATE_IND`.
 
 3. **Eventos de hardware e interrupciones**:
-   - Ausencia de paquetes válidos del maestro BLE durante el *Connection Supervision Timeout* negociado (`CONFIG_BT_PERIPHERAL_PREF_TIMEOUT = 600` → **`6,00 segundos`**, o el valor que haya impuesto el SO móvil). El temporizador del Split Link Layer sobre `RTC0` expira y notifica la caída del enlace con razón HCI `BT_HCI_ERR_CONN_TIMEOUT` (`0x08`).
+   - Ausencia de paquetes válidos del maestro BLE durante el *Connection Supervision Timeout* negociado (`CONFIG_BT_PERIPHERAL_PREF_TIMEOUT = 1200` → **`12,00 segundos`**, o el valor que haya impuesto el SO móvil). El temporizador del Split Link Layer sobre `RTC0` expira y notifica la caída del enlace con razón HCI `BT_HCI_ERR_CONN_TIMEOUT` (`0x08`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. **Limpieza síncrona inmediata en hilo `BT RX` (`on_disconnected()`, [src/ble_driver.c](../../src/ble_driver.c#L247-L271))**:
-      - Adquiere `conn_mutex`. Si `current_conn == conn`, guarda `old_conn = current_conn`, anula `current_conn = NULL`, revoca `current_conn_authenticated = false` e incrementa `diagnostics_session_epoch++` (invalidando instantáneamente cualquier notificación `diagnostics_work` encolada para la sesión fenecida).
+   1. **Limpieza síncrona inmediata en hilo `BT RX` (`on_disconnected()`, [src/ble_driver.c](../../src/ble_driver.c))**:
+      - Adquiere `conn_mutex`. Si `current_conn == conn`, guarda `old_conn = current_conn`, anula `current_conn = NULL`, revoca `current_conn_authenticated = false` e incrementa `diagnostics_session_epoch++` (invalidando instantáneamente cualquier notificación `diagnostics_work` o diagnóstico háptico en curso para la sesión fenecida).
       - Pone en `false` los cuatro descriptores cacheados: `notify_enabled`, `battery_change_notify_enabled`, `battery_measurement_notify_enabled` y `diagnostics_notify_enabled`. Libera `conn_mutex`.
-      - Invoca `ota_access_on_disconnect()` ([src/ota_access.c](../../src/ota_access.c#L129-L138)), que limpia `uploading`/`upload_complete`/`close_requested`, cancela `idle_close_work` y desregistra dinámicamente el servicio GATT SMP si hubiese quedado abierto.
-      - Libera la referencia `bt_conn_unref(old_conn)` y llama `on_disconnected_handler(conn, reason)` ([src/app_comm.c](../../src/app_comm.c#L65-L68)), encolando `EV_BLE_DISCONNECTED` (con su propia referencia temporal `bt_conn_ref(conn)` tomada en `add_event_for_conn()` y liberada al final de `fsm_thread_loop()`).
-   2. **Transición en hilo `fsm_thread_id` (`process_event()`, [src/app_state.c](../../src/app_state.c#L598-L627))**:
-      - Verifica primero la guarda anti-carrera [src/app_state.c](../../src/app_state.c#L389-L391): `if (event == EV_BLE_DISCONNECTED && ble_has_connection()) return;`.
-      - Sin emergencia activa (`!is_in_emergency()`): entra en [src/app_state.c](../../src/app_state.c#L617-L625), cambia `current_state = STATE_BONDED_DISCONNECTED` e invoca `schedule_advertising_restart()` ([src/app_state.c](../../src/app_state.c#L305-L313)), que fija `advertising_attempts = 0` y reprograma `advertising_restart_work` a **`10 ms`**.
-      - *(Variante con emergencia activa `is_in_emergency() == true`, [src/app_state.c](../../src/app_state.c#L605-L609))*: detiene el timer de retransmisión en el vacío (`emergency_stop_alerts()`), conserva intacto `joya_emergency_phase` en RAM y NVS, pasa a `STATE_BONDED_DISCONNECTED` y llama igualmente `schedule_advertising_restart()`.
+      - Invoca `ota_access_on_disconnect()` ([src/ota_access.c](../../src/ota_access.c)), que limpia `uploading`/`upload_complete`/`close_requested`, cancela `idle_close_work` y desregistra dinámicamente el servicio GATT SMP si hubiese quedado abierto.
+      - Libera la referencia `bt_conn_unref(old_conn)` y llama `on_disconnected_handler(conn, reason)` ([src/app_comm.c](../../src/app_comm.c)), encolando `EV_BLE_DISCONNECTED` (con su propia referencia temporal `bt_conn_ref(conn)` tomada en `add_event_for_conn()` y liberada al final de `fsm_thread_loop()`).
+   2. **Transición en hilo `fsm_thread_id` (`process_event()`, [src/app_state.c](../../src/app_state.c))**:
+      - Verifica primero la guarda anti-carrera: `if (event == EV_BLE_DISCONNECTED && ble_has_connection()) return;`, limpia `auth_ack_pending = false`, cancela `auth_delivery_retry_work` e invoca `routine_delivery_disconnect(&routine)` (poniendo `sent_on_connection = false` mientras conserva `routine.pending` intacto).
+      - Sin emergencia activa (`!is_in_emergency()`): cambia `current_state = STATE_BONDED_DISCONNECTED` e invoca `schedule_advertising_restart()`, que fija `advertising_attempts = 0` y reprograma `advertising_restart_work` a **`10 ms`**.
+      - *(Variante con emergencia activa `is_in_emergency() == true`)*: detiene el timer de retransmisión en el vacío (`emergency_stop_alerts()`), conserva intacto `joya_emergency_phase` en RAM y NVS, pasa a `STATE_BONDED_DISCONNECTED` y llama igualmente `schedule_advertising_restart()`.
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: `STATE_AUTHENTICATED` → `STATE_BONDED_DISCONNECTED`.
-   - `current_conn`: `conn → NULL`; `current_conn_authenticated`: `true → false`; `notify_enabled` y demás flags `CCC`: `true → false`; `diagnostics_session_epoch`: incrementado en `+1`.
+   - `current_conn`: `conn → NULL`; `current_conn_authenticated`: `true → false`; `notify_enabled` y demás flags `CCC`: `true → false`; `diagnostics_session_epoch`: incrementado en `+1`; `routine.sent_on_connection`: `false`.
 
 6. **Acciones locales y patrones hápticos**:
    - **Ninguna vibración** ante desconexión involuntaria *(b) Intención de diseño: evitar falsas alarmas táctiles por fluctuaciones RF cotidianas en interiores*.
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Expiración silenciosa del enlace LL en ambos extremos tras `~6,0 s` sin paquetes RF; durante los `10 ms` siguientes no hay transmisión RF mientras el stack BLE termina de reciclar el contexto `bt_conn`.
+   - Expiración silenciosa del enlace LL en ambos extremos tras `~12,0 s` sin paquetes RF; durante los `10 ms` siguientes no hay transmisión RF mientras el stack BLE termina de reciclar el contexto `bt_conn`.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
    - Cero lecturas/escrituras Flash.
 
 9. **Temporizadores y *work items* involucrados**:
-   - Supervisión LL (`6000 ms`), cancelación de `idle_close_work` y `emergency_retry_work` (si corrían), y programación de `advertising_restart_work` a **`10 ms`**.
+   - Supervisión LL (`12000 ms`), cancelación de `idle_close_work`, `auth_delivery_retry_work` y `emergency_retry_work` (si corrían), y programación de `advertising_restart_work` a **`10 ms`**.
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
     - **Por qué existe el retardo deliberado de `10 ms` (`schedule_advertising_restart`)** *(b)*: como documenta el comentario en [src/app_state.c](../../src/app_state.c#L308), con `CONFIG_BT_MAX_CONN=1` el stack BLE de Zephyr solo recicla completamente el slot de conexión conectable cuando retorna el callback `on_disconnected` **y** `fsm_thread_loop()` ejecuta `bt_conn_unref(entry.conn)` ([src/app_state.c](../../src/app_state.c#L368-L370)). Si `bt_le_adv_start()` se llamara sincrónicamente *dentro* de `process_event(EV_BLE_DISCONNECTED)` antes de ese `bt_conn_unref()`, el Host BLE aún vería el objeto `bt_conn` con `ref > 0` y podría fallar con `-ENOMEM`! Diferir el arranque `10 ms` mediante `advertising_restart_work` garantiza que `entry.conn` ya fue liberado al salir de `process_event()`.
@@ -513,7 +511,7 @@ sequenceDiagram
    - Al reconectar: `STATE_BONDED_DISCONNECTED` → `STATE_WAITING_NOTIFICATION_ENABLE` → `STATE_SETUP_WAITING_IDENTIFIER` → `STATE_AUTHENTICATED`; `connectable_adv_running = 0`, `ibeacon_running = false`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Sin vibración durante la publicidad de reconexión; al completarse la re-autenticación (**UC-04**), vibra `HAPTICS_PATTERN_ACK_CONNECTION` (`3 × 200 ms`, si `battery_level == 0`).
+   - Sin vibración durante la publicidad de reconexión ni al completarse la re-autenticación normal (**UC-04**); solo vibra `HAPTICS_PATTERN_EMERGENCY` (`2000 ms`) si existía `EMERGENCY_PENDING_ACK` y `battery_level == 0`.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - **Conjunto 1 — Advertising Legacy Conectable (`joya_adv_param`, [src/ble_driver.c](../../src/ble_driver.c#L33-L40), [src/ble_driver.c](../../src/ble_driver.c#L464-L466))**:
@@ -532,7 +530,7 @@ sequenceDiagram
        - `00 01`: `Major = 1` (big-endian).
        - `00 01`: `Minor = 1` (big-endian).
        - `C8`: Measured Power a 1 m = `-56 dBm` en complemento a 2 *(e) Pendiente de calibración en hardware definitivo según comentario en [src/ble_driver.c](../../src/ble_driver.c#L42-L44)*.
-   - **Nota histórica crítica (`c1128e5`)** *(a)*: a diferencia de versiones anteriores (`v2.3.1`), **solo existe este único iBeacon (`...6001`)** y su emisión depende exclusivamente de tener `APP_ID` registrado y advertising conectable activo, nunca de si hay o no emergencia (véase [08_ibeacon.md](08_ibeacon.md) y aserciones en [tests/test_emergency_phase.c](../../tests/test_emergency_phase.c#L57-L70)).
+   - **Nota de privacidad RF (`v2.4.0`)** *(a)*: a diferencia de versiones anteriores (`v2.3.1`), **solo existe este único iBeacon (`...6001`)** y su emisión depende exclusivamente de tener `APP_ID` registrado y advertising conectable activo, nunca de si hay o no emergencia (véase [08_ibeacon.md](08_ibeacon.md) y aserciones en [tests/test_emergency_phase.c](../../tests/test_emergency_phase.c)).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
    - Lectura en RAM de `storage_get_name()`.
@@ -558,11 +556,11 @@ sequenceDiagram
     participant APP as "App Móvil"
 
     Note over USR,APP: UC-08 + UC-10: Emergencia conectada y rampa de backoff sin ACK
-    USR->>WQ: 3+ clics (<500 ms c/u, pausas <900 ms) -> click_window_work (900 ms)
+    USR->>WQ: 3+ clics (<5000 ms c/u, pausas <900 ms) -> click_window_work (900 ms)
     WQ->>FSM: EV_BTN_EMERGENCY
-    FSM->>NVS: storage_save_pending_routine(0) [tombstone 1 B]
+    FSM->>NVS: routine_delivery_clear() + storage_save_pending_routine_event(false) [tombstone 1 B]
     FSM->>NVS: storage_save_emergency_phase(EMERGENCY_PENDING_ACK = 1)
-    FSM->>WQ: haptics_play(HAPTICS_PATTERN_EMERGENCY_START: 2000 ms ON)
+    FSM->>WQ: haptics_play(HAPTICS_PATTERN_EMERGENCY: 2000 ms ON)
     FSM->>BLE: t = 0 s -> Notify TX = 0x04 (COMMAND_EMERGENCY #1)
     BLE-->>APP: 0x04
     FSM->>WQ: emergency_retry_work (+1 s, idx=0->1)
@@ -582,11 +580,11 @@ sequenceDiagram
     APP->>BLE: Write RX (...5002) = 0x43 (COMMAND_FOLLOW_ME)
     BLE->>FSM: EV_APP_FOLLOW_ME
     FSM-->>APP: Notify TX = 0x05 (COMMAND_ACK)
-    FSM->>WQ: haptics_play(HAPTICS_PATTERN_FOLLOW_ME: 2x200 ms)
+    FSM->>WQ: haptics_play(HAPTICS_PATTERN_FRIEND_MSG: 2x200 ms)
 
     APP->>BLE: Write RX (...5002) = 0x42 (COMMAND_STOP_EMERGENCY)
     BLE->>FSM: EV_APP_STOP_EMERGENCY
-    FSM->>NVS: storage_save_pending_routine(0) + storage_save_emergency_phase(EMERGENCY_NONE = 0)
+    FSM->>NVS: storage_save_pending_routine_event(false) + storage_save_emergency_phase(EMERGENCY_NONE = 0)
     FSM-->>APP: Notify TX = 0x05 (COMMAND_ACK) [Retorno a operación normal]
 ```
 
@@ -598,43 +596,44 @@ sequenceDiagram
    - Dispositivo vinculado, conectado y autenticado (`current_state == STATE_AUTHENTICATED`, `current_conn_authenticated == true`, `notify_enabled == true`, `!is_app_id_empty() == true`), sin emergencia previa (`joya_emergency_phase == EMERGENCY_NONE`).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria realiza **tres o más clics rápidos** sobre el botón único (`press_time_ms < 500 ms` en cada pulsación, con separación `< 900 ms` entre liberación y siguiente presión).
+   - La usuaria realiza **tres o más clics** sobre el botón único (`press_time_ms < 5000 ms` en cada pulsación, con separación `< 900 ms` entre liberación y siguiente presión).
 
 3. **Eventos de hardware e interrupciones**:
    - `>= 6` flancos `GPIOTE` en `P0.13` (`3` presiones + `3` liberaciones).
-   - Escrituras en Flash `NVMC` sobre `storage_partition` (`joya/routine` si había rutina previa o estaba `dirty`, y `joya/emergency = 0x01`).
-   - Activación de `P0.07 = 1` y `TWIM0` (`100 kHz`) durante `2100 ms` (`HAPTICS_PATTERN_EMERGENCY_START`, si `battery_level == 0`).
+   - Escrituras en Flash `NVMC` sobre `storage_partition` (`joya/routine_event = 0x00` si había rutina previa pendiente, y `joya/emergency = 0x01`).
+   - Activación de `P0.07 = 1` y `TWIM0` (`100 kHz`) durante `2100 ms` (`HAPTICS_PATTERN_EMERGENCY`, si `battery_level == 0`).
    - Transmisión inmediata de PDU L2CAP/ATT Notification (`0x04`) en la radio `2,4 GHz`.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. **Clasificación multiclic (`ISR` → `sysworkq`)**: tras la última liberación corta, `debounce_work_handler()` ([src/button.c](../../src/button.c#L132-L135)) deja `pulse_count >= 3` y reprograma `click_window_work` a `900 ms`. Al expirar esos `900 ms`, `click_window_work_handler()` ([src/button.c](../../src/button.c#L138-L155)) cae en el `else` (`count >= 3`) y encola `EV_BTN_EMERGENCY`.
-   2. **Persistencia prioritaria y feedback local (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L715-L743))**:
+   1. **Clasificación multiclic (`ISR` → `sysworkq`)**: tras la última liberación (`< 5000 ms`), `debounce_work_handler()` ([src/button.c](../../src/button.c)) deja `pulse_count >= 3` y reprograma `click_window_work` a `900 ms`. Al expirar esos `900 ms`, `click_window_work_handler()` cae en el `else` (`count >= 3`) y encola `EV_BTN_EMERGENCY`.
+   2. **Persistencia prioritaria y feedback local (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c))**:
+      - Cancela cualquier diagnóstico háptico en curso (`haptics_diagnostic_cancel()`).
       - Verifica `!emergency_phase_needs_notification(storage_get_emergency_phase())` (cierto, pues estaba en `EMERGENCY_NONE`).
       - Como `!is_app_id_empty()` es `true`:
-        - **Primero** llama `storage_save_pending_routine(0)` ([src/app_state.c](../../src/app_state.c#L725)) para grabar el tombstone de rutina antes de elevar la emergencia.
-        - **Segundo** llama `storage_save_emergency_phase(emergency_phase_transition(EMERGENCY_NONE, EMERGENCY_TRIGGER))` ([src/app_state.c](../../src/app_state.c#L728-L730)), actualizando `joya_emergency_phase = EMERGENCY_PENDING_ACK (1)` en RAM y escribiendo `0x01` en `joya/emergency`.
-      - Dispara `haptics_play(HAPTICS_PATTERN_EMERGENCY_START)` ([src/app_state.c](../../src/app_state.c#L736)).
+        - **Primero** limpia `routine_delivery_clear(&routine)`, cancela `auth_delivery_retry_work` (si `!auth_ack_pending`) y llama `storage_save_pending_routine_event(false)` para grabar el tombstone `0x00` de rutina antes de elevar la emergencia.
+        - **Segundo** llama `storage_save_emergency_phase(emergency_phase_transition(EMERGENCY_NONE, EMERGENCY_TRIGGER))`, actualizando `joya_emergency_phase = EMERGENCY_PENDING_ACK (1)` en RAM y escribiendo `0x01` en `joya/emergency`.
+      - Dispara `haptics_play(HAPTICS_PATTERN_EMERGENCY)`.
    3. **Envío inmediato y arranque de reintentos (`fsm_thread_id`)**:
-      - Al estar en `STATE_AUTHENTICATED` ([src/app_state.c](../../src/app_state.c#L739-L742)), invoca `emergency_restart_alerts()` ([src/app_state.c](../../src/app_state.c#L211-L229)):
+      - Al estar en `STATE_AUTHENTICATED`, invoca `emergency_restart_alerts()`:
         - Fija `emergency_alerts_active = true`, cancela `emergency_retry_work` y resetea `current_retry_index = 0`.
         - Llama `ble_send_event_authenticated(COMMAND_EMERGENCY)` (`0x04` en `TX` `...5001`).
-        - Invoca `emergency_schedule_next_retry()` ([src/app_state.c](../../src/app_state.c#L201-L209)): reprograma `emergency_retry_work` a `EMERGENCY_RETRY_MS[0] = 1000 ms` e incrementa `current_retry_index` de `0` a `1`.
+        - Invoca `emergency_schedule_next_retry()`: reprograma `emergency_retry_work` a `EMERGENCY_RETRY_MS[0] = 1000 ms` e incrementa `current_retry_index` de `0` a `1`.
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: permanece en `STATE_AUTHENTICATED` *(nota histórica *(d)*: el símbolo `STATE_EMERGENCY` del enum `app_state_t` nunca se asigna; la emergencia se modela ortogonalmente mediante `joya_emergency_phase`, véase [05_state_machine.md](05_state_machine.md) y [12_emergency_routines.md](12_emergency_routines.md))*.
    - `joya_emergency_phase`: `EMERGENCY_NONE (0)` → `EMERGENCY_PENDING_ACK (1)` (`is_in_emergency() == true`).
-   - `joya_pending_routine`: forzado a `0`.
+   - `routine.pending`: forzado a `false` (`joya_pending_routine_event = false`).
    - `emergency_alerts_active`: `false → true`; `current_retry_index`: `0 → 1`.
 
 6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_EMERGENCY_START` = `[2000 ms @ 100, 100 ms @ 0]` (`2,1 s` totales, vibración única prolongada e inconfundible, [src/haptics.c](../../src/haptics.c#L85-L88)), siempre que `battery_level == 0 && !critical_idle`.
+   - `HAPTICS_PATTERN_EMERGENCY` = `[2000 ms @ 127, 100 ms @ 0]` (`2,1 s` totales, vibración única prolongada e inconfundible, [src/haptics.c](../../src/haptics.c)), siempre que `battery_level == 0 && !critical_idle`.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - `Notify` inmediata sobre `TX` (`...5001`): `04` (`COMMAND_EMERGENCY`, `1 byte`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `joya/routine`: escribe `1 B` (`0x00`) **solo** si `joya_pending_routine != 0 || pending_routine_dirty` (si ya era `0` limpio, `storage_save_pending_routine(0)` evita tocar Flash en [src/flash_memory.c](../../src/flash_memory.c#L158-L160)).
-   - `joya/emergency`: escribe `1 B` (`0x01`) mediante `settings_save_one("joya/emergency", &stored, 1)` ([src/flash_memory.c](../../src/flash_memory.c#L310)).
+   - `joya/routine_event`: escribe `1 B` (`0x00`) **solo** si `joya_pending_routine_event == true` (si ya era `false`, `storage_save_pending_routine_event(false)` retorna `0` sin tocar Flash en [src/flash_memory.c](../../src/flash_memory.c)).
+   - `joya/emergency`: escribe `1 B` (`0x01`) mediante `settings_save_one("joya/emergency", &stored, 1)`.
 
 9. **Temporizadores y *work items* involucrados**:
    - `debounce_work` (`50 ms`), `click_window_work` (`900 ms` de latencia inherente tras soltar el tercer clic para confirmar fin de ráfaga), `haptics_pattern_work` (`2000 ms` + `100 ms`), `emergency_retry_work` (`1000 ms` para el primer reintento).
@@ -645,53 +644,55 @@ sequenceDiagram
 
 ---
 
-### UC-09 — Emergencia desconectada (con `APP_ID` vs sin `APP_ID`)
+### UC-09 — Emergencia desconectada o en reposo (`suspended_idle` / `critical_idle`, con `APP_ID` vs sin `APP_ID`)
 
 1. **Precondiciones del sistema**:
-   - Sin enlace BLE activo (`ble_has_connection() == false`), `suspended_idle == false`:
-     - **Subcaso 9A (Unidad provisionada, `!is_app_id_empty()`)**: en `STATE_BONDED_DISCONNECTED` (régimen normal desconectado) o en `STATE_UNPAIRED` (p. ej. dentro de los primeros `60 s` tras un encendido/reinicio antes de confirmarse la batería, o tras expirar los `90 s` de un `STATE_SETUP_MODE`).
-     - **Subcaso 9B (Unidad no provisionada de fábrica, `is_app_id_empty()`)**: en `STATE_UNPAIRED` o `STATE_SETUP_MODE`.
+   - Sin enlace BLE activo (`ble_has_connection() == false`), incluyendo también los modos de reposo lógico `suspended_idle == true` y `critical_idle == true`:
+     - **Subcaso 9A (Unidad provisionada, `!is_app_id_empty()`)**: en `STATE_BONDED_DISCONNECTED`, en `STATE_UNPAIRED` (p. ej. primeros `60 s` tras arranque), en suspensión manual (**UC-22**) o en reposo crítico Nivel 2 (**UC-20**).
+     - **Subcaso 9B (Unidad no provisionada de fábrica, `is_app_id_empty()`)**: en `STATE_UNPAIRED`, `STATE_SETUP_MODE` o `suspended_idle`.
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria realiza `3 o más clics cortos` (`EV_BTN_EMERGENCY`) estando fuera del alcance de su teléfono (9A) o sobre una joya aún no vinculada (9B).
+   - La usuaria realiza `3 o más clics` (`EV_BTN_EMERGENCY`) estando fuera del alcance de su teléfono, con la joya suspendida o sobre una joya aún no vinculada.
 
 3. **Eventos de hardware e interrupciones**:
    - `GPIOTE` en `P0.13` → `debounce_work` + `click_window_work` (`900 ms`).
-   - Vibración `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms` en `P0.07`/`TWIM0` si `haptics_allowed == 1`).
+   - Vibración `HAPTICS_PATTERN_EMERGENCY` (`2000 ms` en `P0.07`/`TWIM0` si `haptics_allowed == 1`).
    - Escritura Flash `NVMC` (solo en Subcaso 9A).
-   - Inicio o refresco de advertising BLE en `RADIO` (`2,4 GHz`).
+   - Inicio o refresco inmediato de advertising BLE en `RADIO` (`2,4 GHz`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Subcaso 9A — Con `APP_ID` ([src/app_state.c](../../src/app_state.c#L721-L759))**:
-     1. Graba tombstone `storage_save_pending_routine(0)` y persiste `storage_save_emergency_phase(EMERGENCY_PENDING_ACK)` (`0x01` en `joya/emergency`).
-     2. Reproduce `HAPTICS_PATTERN_EMERGENCY_START` (`2,0 s`).
-     3. Como `current_state != STATE_AUTHENTICATED`, cancela `emergency_retry_work` y resetea `current_retry_index = 0` (no intenta notificar al vacío).
-     4. Si estaba en `STATE_BONDED_DISCONNECTED` ([src/app_state.c](../../src/app_state.c#L749-L750)), llama `start_advertising_with_ibeacon(false)`. Si estaba en `STATE_UNPAIRED` ([src/app_state.c](../../src/app_state.c#L751-L753), p. ej. a los `5 s` de arrancar sin esperar los `60 s` del ADC), **fuerza inmediatamente `current_state = STATE_BONDED_DISCONNECTED` e inicia `start_advertising_with_ibeacon(false)`** (`"Joya"` + iBeacon `...6001`). *(Si estaba en `STATE_SETUP_MODE` con `connection_timeout_work` corriendo, al vencer los `90 s`, el bloque `if (is_in_emergency())` en [src/app_state.c](../../src/app_state.c#L845-L860) intercepta `EV_BLE_TIMEOUT`, pasa a `STATE_BONDED_DISCONNECTED` y mantiene el advertising encendido indefinidamente)*.
-     5. En cuanto el teléfono entra en rango, conecta y autentica (**UC-04**), `send_pending_after_auth()` ([src/app_state.c](../../src/app_state.c#L245-L253)) detecta `EMERGENCY_PENDING_ACK` y dispara `emergency_restart_alerts()` enviando `0x04` + backoff `1→2→5→10→30 s`.
-   - **Subcaso 9B — Sin `APP_ID` ([src/app_state.c](../../src/app_state.c#L721-L759))**:
+   - **Paso previo transversal (`v2.4.0`)**: en [src/app_state.c](../../src/app_state.c#L644-L650), **`EV_BTN_EMERGENCY` atraviesa explícitamente la barrera `suspended_idle`**.
+   - **Subcaso 9A — Con `APP_ID` ([src/app_state.c](../../src/app_state.c))**:
+     1. Limpia `routine_delivery_clear(&routine)`, graba tombstone `storage_save_pending_routine_event(false)` y persiste `storage_save_emergency_phase(EMERGENCY_PENDING_ACK)` (`0x01` en `joya/emergency`).
+     2. Reproduce `HAPTICS_PATTERN_EMERGENCY` (`2,0 s`, salvo en Nivel 1/2).
+     3. Como `current_state != STATE_AUTHENTICATED`, cancela `emergency_retry_work` y resetea `current_retry_index = 0`.
+     4. **Si estaba en `suspended_idle && battery_level == 2` (`critical_idle`)** ([src/app_state.c](../../src/app_state.c#L882-L885)): invoca **`start_critical_window()`**, que limpia `suspended_idle = false`, entra en `STATE_BONDED_DISCONNECTED` (porque `is_in_emergency() && !is_app_id_empty()`), abre la ventana inmune de `5 minutos` e inicia advertising `"Joya"` + iBeacon `...6001`.
+     5. **Si estaba en suspensión manual (`battery_level != 2`), `STATE_UNPAIRED` o `STATE_BONDED_DISCONNECTED`**: limpia `suspended_idle = false`, fuerza `current_state = STATE_BONDED_DISCONNECTED` e inicia `start_advertising_with_ibeacon(false)` (`"Joya"` + iBeacon `...6001`).
+     6. En cuanto el teléfono entra en rango, conecta y autentica (**UC-04**), `send_pending_after_auth()` detecta `EMERGENCY_PENDING_ACK` y dispara `emergency_restart_alerts()` enviando `0x04` + backoff `1→2→5→10→30 s`.
+   - **Subcaso 9B — Sin `APP_ID`**:
      1. `if (!is_app_id_empty())` es **`false`**: **no** modifica `joya_emergency_phase` (permanece en `EMERGENCY_NONE (0)`) ni escribe en NVS.
-     2. Reproduce igualmente `HAPTICS_PATTERN_EMERGENCY_START` (`2,0 s`) ([src/app_state.c](../../src/app_state.c#L736)).
-     3. Si estaba en `STATE_UNPAIRED` ([src/app_state.c](../../src/app_state.c#L754-L757)), transiciona a `current_state = STATE_SETUP_MODE` y llama `start_advertising_with_ibeacon(true)` (`"Joya Setup"`, sin iBeacon). **Sutileza de implementación *(a)*:** a diferencia de `start_setup_from_idle()`, esta ruta en líneas `754-757` **no** programa `connection_timeout_work` (`90 s`), por lo que `"Joya Setup"` quedará publicitando indefinidamente hasta que una app se conecte o se suspenda/reinicie; sin embargo, al haberse mantenido `joya_emergency_phase == EMERGENCY_NONE`, tras completar el Setup **no** se enviará automáticamente `0x04` (la usuaria tendría que volver a pulsar `3 clics` una vez vinculada).
+     2. Reproduce igualmente `HAPTICS_PATTERN_EMERGENCY` (`2,0 s`).
+     3. Limpia `suspended_idle = false`, transiciona a `current_state = STATE_SETUP_MODE` (o abre `start_critical_window()` si `battery_level == 2`) y llama `start_advertising_with_ibeacon(true)` (`"Joya Setup"`, sin iBeacon).
 
 5. **Transiciones de estado y banderas**:
-   - Subcaso 9A: `STATE_UNPAIRED` / `STATE_BONDED_DISCONNECTED` → `STATE_BONDED_DISCONNECTED`, `joya_emergency_phase = EMERGENCY_PENDING_ACK (1)`, `emergency_alerts_active = false` (hasta autenticar).
+   - Subcaso 9A: `STATE_UNPAIRED` / `STATE_BONDED_DISCONNECTED` / `suspended_idle` → `STATE_BONDED_DISCONNECTED` (`suspended_idle = false`), `joya_emergency_phase = EMERGENCY_PENDING_ACK (1)`.
    - Subcaso 9B: `STATE_UNPAIRED` → `STATE_SETUP_MODE`, `joya_emergency_phase = EMERGENCY_NONE (0)`.
 
 6. **Acciones locales y patrones hápticos**:
-   - En ambos subcasos vibra `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms` ON, `100 ms` OFF). *(Observación crítica de interfaz de usuario: en Subcaso 9A la vibración confirma que la alerta quedó encolada y buscando el teléfono; en Subcaso 9B vibra igual pese a no tener cuenta vinculada a quien alertar, como advierte el comentario en [src/app_state.c](../../src/app_state.c#L737)).*
+   - En ambos subcasos vibra `HAPTICS_PATTERN_EMERGENCY` (`2000 ms` ON, `100 ms` OFF, si `haptics_allowed == 1`).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Subcaso 9A: Advertising conectable `"Joya"` (`100..150 ms`) + iBeacon `...6001` (`1,0..1,2 s`); al reconectar y autenticar → `0x05` (`ACK` auth) + `0x04` (`COMMAND_EMERGENCY`).
    - Subcaso 9B: Advertising conectable `"Joya Setup"` (`100..150 ms`), sin iBeacon.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Subcaso 9A: `joya/routine = 0` (si aplicaba) y `joya/emergency = 1`. Subcaso 9B: ninguna.
+   - Subcaso 9A: `joya/routine_event = 0` (si aplicaba) y `joya/emergency = 1`. Subcaso 9B: ninguna.
 
 9. **Temporizadores y *work items* involucrados**:
-   - `click_window_work` (`900 ms`), `haptics_pattern_work` (`2100 ms`); `emergency_retry_work` permanece cancelado hasta alcanzar `STATE_AUTHENTICATED`.
+   - `click_window_work` (`900 ms`), `haptics_pattern_work` (`2100 ms`), `critical_window_work` (`5 min` si `battery_level == 2`); `emergency_retry_work` permanece cancelado hasta alcanzar `STATE_AUTHENTICATED`.
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Advertencia crítica sobre `suspended_idle` y `critical_idle` *(a)*:** si el dispositivo se encontraba previamente en suspensión manual (`5..15 s`, **UC-22**) o en reposo crítico por batería Nivel 2 (**UC-20**), la guarda global de [src/app_state.c](../../src/app_state.c#L562-L567) (`if (suspended_idle && event != EV_BTN_2_PULSE && ...)`) **descarta `EV_BTN_EMERGENCY`**. En esos dos modos de reposo profundo, la usuaria debe despertar primero la unidad con **doble clic (`EV_BTN_2_PULSE`)** y luego pulsar **triple clic (`EV_BTN_EMERGENCY`)**.
+    - **Garantía de máxima prioridad en `v2.4.0` *(a)/(b)*:** a diferencia de versiones previas donde `suspended_idle` bloqueaba el triple clic, en `v2.4.0` un gesto `3+ clics` **despierta siempre la unidad en una sola acción**, tanto desde suspensión manual (`5..15 s`) como desde batería crítica Nivel 2 (abriendo automáticamente los `5 min` de ventana de rescate).
 
 ---
 
@@ -783,12 +784,12 @@ sequenceDiagram
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
     - **Por qué existe el estado intermedio `EMERGENCY_ACKED (2)` separado de `EMERGENCY_NONE (0)`** *(b)* (verificado en [tests/test_emergency_phase.c](../../tests/test_emergency_phase.c#L26-L37)):
       1. Si la conexión BLE se pierde o la joya se reinicia en mitad de la emergencia ya acusada, al reconectar **no vuelve a disparar falsamente una segunda emergencia `0x04`** (`emergency_phase_needs_notification(2) == false`).
-      2. Sin embargo, mientras la emergencia no sea cerrada explícitamente por la usuaria/contactos desde la app (`0x42`), el firmware **mantiene activas todas las reglas de protección de emergencia**: acepta `0x43` (`COMMAND_FOLLOW_ME`), ignora pulsaciones accidentales de rutina (`1 clic` / `0,5..5 s`) e ignora `0x44` (`COMMAND_FRIEND_EMERGENCY`), y fuerza reconexión indefinida si cae el enlace.
+      2. Sin embargo, mientras la emergencia no sea cerrada explícitamente por la usuaria/contactos desde la app (`0x42`), el firmware **mantiene activas todas las reglas de protección de emergencia**: acepta `0x43` (`COMMAND_FOLLOW_ME`) y `0x45` (`COMMAND_FRIEND_ROUTINE`), ignora pulsaciones accidentales de rutina (`1 clic`) e ignora `0x44` (`COMMAND_FRIEND_EMERGENCY`), y fuerza reconexión indefinida si cae el enlace.
     - *(Nota: si la app enviara `0x41` cuando `joya_emergency_phase == EMERGENCY_NONE`, `is_in_emergency()` es `false`, cae al `switch (current_state)` sin manejador y se ignora silenciosamente sin responder `0x05`)*.
 
 ---
 
-### UC-12 — `STOP` de emergencia (`0x42` → limpieza de `joya/routine` y retorno a `EMERGENCY_NONE`)
+### UC-12 — `STOP` de emergencia (`0x42` → limpieza de `joya/routine_event` y retorno a `EMERGENCY_NONE`)
 
 1. **Precondiciones del sistema**:
    - Unidad en `STATE_AUTHENTICATED`, conexión autenticada, y emergencia activa tanto en `EMERGENCY_PENDING_ACK (1)` (cierre directo sin `ACK` previo) como en `EMERGENCY_ACKED (2)` (cierre normal tras seguimiento).
@@ -797,20 +798,20 @@ sequenceDiagram
    - La usuaria cancela/finaliza la emergencia en la interfaz de la app móvil (p. ej. mediante PIN o confirmación en pantalla), y la app escribe `0x42` (`COMMAND_STOP_EMERGENCY`) en `RX` (`...5002`).
 
 3. **Eventos de hardware e interrupciones**:
-   - Recepción BLE ATT (`0x42`) → escrituras NVS en `NVMC` (`joya/routine` si estaba sucia, y `joya/emergency = 0x00`) → transmisión BLE ATT `Notify` (`0x05`).
+   - Recepción BLE ATT (`0x42`) → escrituras NVS en `NVMC` (`joya/routine_event = 0x00` si aplicaba, y `joya/emergency = 0x00`) → transmisión BLE ATT `Notify` (`0x05`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. **Hilo `BT RX`**: `on_rx_write_handler()` ([src/app_comm.c](../../src/app_comm.c#L21-L22)) valida `1 B` y encola `EV_APP_STOP_EMERGENCY` con `conn`.
-   2. **Hilo `fsm_thread_id`**: `process_event()` verifica `ble_is_authenticated_conn(entry->conn)` ([src/app_state.c](../../src/app_state.c#L396-L400)) y entra en `if (is_in_emergency())` → `case EV_APP_STOP_EMERGENCY:` ([src/app_state.c](../../src/app_state.c#L823-L843)):
+   1. **Hilo `BT RX`**: `on_rx_write_handler()` ([src/app_comm.c](../../src/app_comm.c)) valida `1 B` y encola `EV_APP_STOP_EMERGENCY` con `conn`.
+   2. **Hilo `fsm_thread_id`**: `process_event()` verifica `ble_is_authenticated_conn(entry->conn)` y entra en `if (is_in_emergency())` → `case EV_APP_STOP_EMERGENCY:` ([src/app_state.c](../../src/app_state.c)):
       - Llama `emergency_stop_alerts()` (detiene `emergency_retry_work` si aún estaba en `EMERGENCY_PENDING_ACK`).
-      - Ejecuta `storage_save_pending_routine(0)` ([src/app_state.c](../../src/app_state.c#L830)) para garantizar que ninguna rutina rezagada o con `pending_routine_dirty` sobreviva al cierre de la emergencia.
-      - Llama `storage_save_emergency_phase(emergency_phase_transition(..., EMERGENCY_STOP))` ([src/app_state.c](../../src/app_state.c#L833-L835)), que pasa `joya_emergency_phase` a `EMERGENCY_NONE (0)` y graba `0x00` en `joya/emergency`.
+      - Limpia `routine_delivery_clear(&routine)` y ejecuta `storage_save_pending_routine_event(false)` para garantizar que ningún evento de rutina previo sobreviva al cierre de la emergencia.
+      - Llama `storage_save_emergency_phase(emergency_phase_transition(..., EMERGENCY_STOP))`, que pasa `joya_emergency_phase` a `EMERGENCY_NONE (0)` y graba `0x00` en `joya/emergency`.
       - Envía `ble_send_event_authenticated(COMMAND_ACK)` (`0x05` en `TX`).
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: permanece en `STATE_AUTHENTICATED`.
    - `joya_emergency_phase`: `1` o `2` → **`EMERGENCY_NONE (0)`** (`is_in_emergency() == false`).
-   - `emergency_alerts_active`: `false`; `current_retry_index`: `0`; `joya_pending_routine`: `0`.
+   - `emergency_alerts_active`: `false`; `current_retry_index`: `0`; `routine.pending`: `false`.
 
 6. **Acciones locales y patrones hápticos**:
    - **Sin vibración** al procesar `0x42` *(a)*.
@@ -820,14 +821,14 @@ sequenceDiagram
    - Joya → App (`TX ...5001`): `05` (`COMMAND_ACK`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `joya/routine`: `0x00` (`1 B`, solo si `joya_pending_routine != 0 || pending_routine_dirty`).
-   - `joya/emergency`: `0x00` (`1 B`). *(Guarda de integridad crítica en [src/flash_memory.c](../../src/flash_memory.c#L298-L302): si `pending_routine_dirty` era `true` y reintentar `storage_save_pending_routine(0)` vuelve a fallar en Flash, `storage_save_emergency_phase(EMERGENCY_NONE)` actualiza `joya_emergency_phase = EMERGENCY_NONE` en RAM pero **omite escribir `0x00` en `joya/emergency` en Flash** y retorna `1`, impidiendo que un reinicio posterior exponga una rutina obsoleta; véase **UC-32C**)*.
+   - `joya/routine_event`: `0x00` (`1 B`, solo si `joya_pending_routine_event` era `true`).
+   - `joya/emergency`: `0x00` (`1 B`).
 
 9. **Temporizadores y *work items* involucrados**:
    - Cancelación de `emergency_retry_work` (si seguía activo).
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Estado final**: operación normal restaurada en `STATE_AUTHENTICATED`; quedan rehabilitados `EV_BTN_1_PULSE` (`0x02`), `EV_BTN_LONG_PRESS` (`0x03`) y `EV_APP_FRIEND_EMERGENCY` (`0x44`), y queda deshabilitado `EV_APP_FOLLOW_ME` (`0x43`).
+    - **Estado final**: operación normal restaurada en `STATE_AUTHENTICATED`; quedan rehabilitados `EV_BTN_1_PULSE` (`0x02`) y `EV_APP_FRIEND_EMERGENCY` (`0x44`), y queda deshabilitado `EV_APP_FOLLOW_ME` (`0x43`).
     - **Interrupción**: si el enlace cae antes de que la app reciba el `0x05` de `ACK`, la joya ya quedó en `EMERGENCY_NONE`; si la app reintenta `0x42` tras reconectar, `is_in_emergency()` ya es `false`, por lo que ese segundo `0x42` será ignorado sin enviar `0x05` *(detalle que el cliente móvil debe contemplar con timeout idempotente)*.
 
 ---
@@ -839,47 +840,47 @@ sequenceDiagram
      - **Subcaso 13A**: triple clic físico (`EV_BTN_EMERGENCY`) mientras `joya_emergency_phase == EMERGENCY_PENDING_ACK (1)`.
      - **Subcaso 13B**: triple clic físico (`EV_BTN_EMERGENCY`) mientras `joya_emergency_phase == EMERGENCY_ACKED (2)`.
      - **Subcaso 13C**: recepción BLE de `COMMAND_FOLLOW_ME` (`0x43`) en emergencia vs fuera de emergencia.
-     - **Subcaso 13D**: recepción BLE de `COMMAND_FRIEND_EMERGENCY` (`0x44`) fuera de emergencia vs en emergencia, y envío de `COMMAND_FRIEND_STOP_EMERGENCY` (`0x45`).
+     - **Subcaso 13D**: recepción BLE de `COMMAND_FRIEND_EMERGENCY` (`0x44`) y `COMMAND_FRIEND_ROUTINE` (`0x45`) fuera de emergencia vs en emergencia.
 
 2. **Acciones de la usuaria / estímulo externo**:
    - 13A/13B: la usuaria vuelve a pulsar `3+ clics` en `P0.13` por nerviosismo (13A) o para escalar/reactivar una alerta ya acusada (13B).
    - 13C: un contacto de confianza confirma que está siguiendo la ubicación en vivo de la usuaria y la app envía `0x43`.
-   - 13D: una amiga de la red de contactos entra en emergencia y la app de la usuaria envía `0x44` (y posteriormente `0x45`).
+   - 13D: una amiga de la red de contactos entra en emergencia (`0x44`) o envía un aviso social de rutina (`0x45`).
 
 3. **Eventos de hardware e interrupciones**:
    - 13A/13B: `GPIOTE` en `P0.13` + `TWIM0`/`P0.07` (`2000 ms`) + escritura Flash en 13B.
-   - 13C/13D: recepción GATT en `RADIO` + `TWIM0`/`P0.07` (`600 ms` en `0x43`; `2300 ms` en `0x44`) + notificación GATT `0x05`.
+   - 13C/13D: recepción GATT en `RADIO` + `TWIM0`/`P0.07` (`600 ms` en `0x43` y `0x45`; `2300 ms` en `0x44`) + notificación GATT `0x05` (en `0x43` y `0x44`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Subcaso 13A — Triple clic durante `EMERGENCY_PENDING_ACK` ([src/app_state.c](../../src/app_state.c#L715-L719))**:
+   - **Subcaso 13A — Triple clic durante `EMERGENCY_PENDING_ACK` ([src/app_state.c](../../src/app_state.c))**:
      - `emergency_phase_needs_notification(EMERGENCY_PENDING_ACK)` es **`true`**.
-     - Ejecuta únicamente `haptics_play(HAPTICS_PATTERN_EMERGENCY_START)` y hace **`return` inmediato**.
-     - **Consecuencia clave**: no reescribe NVS, no envía un `0x04` duplicado fuera de cadencia ni resetea `current_retry_index` (evita que pulsar compulsivamente el botón cada medio segundo reinicie continuamente el timer de `1 s` o sature Flash/BLE, a la vez que entrega confirmación táctil tranquilizadora a la usuaria *(b)*).
-   - **Subcaso 13B — Triple clic durante `EMERGENCY_ACKED` ([src/app_state.c](../../src/app_state.c#L716-L743), [tests/test_emergency_phase.c](../../tests/test_emergency_phase.c#L54-L55))**:
+     - Cancela cualquier diagnóstico háptico, ejecuta `haptics_play(HAPTICS_PATTERN_EMERGENCY)` y hace **`return` inmediato**.
+     - **Consecuencia clave**: no reescribe NVS, no envía un `0x04` duplicado fuera de cadencia ni resetea `current_retry_index`.
+   - **Subcaso 13B — Triple clic durante `EMERGENCY_ACKED` ([tests/test_emergency_phase.c](../../tests/test_emergency_phase.c))**:
      - `emergency_phase_needs_notification(EMERGENCY_ACKED)` es **`false`**.
      - `emergency_phase_transition(EMERGENCY_ACKED, EMERGENCY_TRIGGER)` devuelve **`EMERGENCY_PENDING_ACK (1)`**.
-     - Persiste `0x01` en `joya/emergency`, vibra `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms`) y llama `emergency_restart_alerts()`, enviando un **nuevo `0x04` inmediato** y relanzando la escalera de reintentos desde `1 s`!
-   - **Subcaso 13C — `COMMAND_FOLLOW_ME` (`0x43`) ([src/app_state.c](../../src/app_state.c#L792-L802))**:
-     - **En emergencia (`is_in_emergency() == true`, fase `1` o `2`)**: envía `COMMAND_ACK (0x05)` en `TX` y ejecuta `haptics_play(HAPTICS_PATTERN_FOLLOW_ME)` (`2 × [200 ms @ 100, 100 ms @ 0] = 600 ms`, [src/haptics.c](../../src/haptics.c#L90-L95)). No altera `joya_emergency_phase` ni detiene `emergency_retry_work` si seguía en fase `1`.
-     - **Fuera de emergencia (`EMERGENCY_NONE`)**: `EV_APP_FOLLOW_ME` salta el `if (is_in_emergency())`, llega a `case STATE_AUTHENTICATED:` ([src/app_state.c](../../src/app_state.c#L987-L997)) donde solo se maneja `EV_APP_FRIEND_EMERGENCY`, y **se descarta silenciosamente** (sin vibrar ni enviar `0x05`).
-   - **Subcaso 13D — `COMMAND_FRIEND_EMERGENCY` (`0x44`) y `COMMAND_FRIEND_STOP_EMERGENCY` (`0x45`)**:
-     - **`0x44` fuera de emergencia (`EMERGENCY_NONE`)**: en `case STATE_AUTHENTICATED:` ([src/app_state.c](../../src/app_state.c#L989-L996)), reproduce `HAPTICS_PATTERN_FRIEND_EMERGENCY` y envía `COMMAND_ACK (0x05)` en `TX`. *(Nótese el orden inverso respecto a `0x43`: en `0x43` primero envía `0x05` y luego llama `haptics_play`, mientras que en `0x44` primero llama `haptics_play` —que despierta `DRV2605` con `k_msleep(10)` en `drv2605_wake()`— y luego envía `0x05`, añadiendo `~10–12 ms` al `ACK` BLE).*
-     - **`0x44` durante emergencia propia (`is_in_emergency() == true`)**: cae en `case EV_APP_FRIEND_EMERGENCY:` dentro del bloque de emergencia ([src/app_state.c](../../src/app_state.c#L867-L872)) y **se ignora por completo** (sin vibración ni `0x05`), priorizando la emergencia propia de la usuaria *(b)*.
-     - **`0x45` (`COMMAND_FRIEND_STOP_EMERGENCY`)** *(d) Código definido pero no implementado*: aunque figura en el enum de [include/app_comm.h](../../include/app_comm.h#L81), en `on_rx_write_handler()` ([src/app_comm.c](../../src/app_comm.c#L21-L35)) no tiene rama `else if`, por lo que cae en `else { return len; }`: el stack GATT devuelve éxito ATT al cliente, pero no se encola ningún evento ni se ejecuta acción alguna.
+     - Persiste `0x01` en `joya/emergency`, vibra `HAPTICS_PATTERN_EMERGENCY` (`2000 ms`) y llama `emergency_restart_alerts()`, enviando un **nuevo `0x04` inmediato** y relanzando la escalera de reintentos desde `1 s`!
+   - **Subcaso 13C — `COMMAND_FOLLOW_ME` (`0x43`)**:
+     - **En emergencia (`is_in_emergency() == true`, fase `1` o `2`)**: cancela diagnóstico háptico, envía `COMMAND_ACK (0x05)` en `TX` y ejecuta `haptics_play(HAPTICS_PATTERN_FRIEND_MSG)` (`2 × [200 ms @ 127, 100 ms @ 0] = 600 ms`). No altera `joya_emergency_phase` ni detiene `emergency_retry_work` si seguía en fase `1`.
+     - **Fuera de emergencia (`EMERGENCY_NONE`)**: `EV_APP_FOLLOW_ME` se descarta silenciosamente (sin vibrar ni enviar `0x05`).
+   - **Subcaso 13D — `COMMAND_FRIEND_EMERGENCY` (`0x44`) y `COMMAND_FRIEND_ROUTINE` (`0x45`)**:
+     - **`0x44` fuera de emergencia (`EMERGENCY_NONE`)**: cancela cualquier diagnóstico háptico en curso (`haptics_diagnostic_cancel()`), reproduce `HAPTICS_PATTERN_FRIEND_EMERGENCY` y envía `COMMAND_ACK (0x05)` en `TX`.
+     - **`0x44` durante emergencia propia (`is_in_emergency() == true`)**: **se ignora por completo** (sin vibración ni `0x05`), priorizando la emergencia propia de la usuaria *(b)*.
+     - **`0x45` (`COMMAND_FRIEND_ROUTINE`, introducido en `v2.4.0`)** *(a)*: en `on_rx_write_handler()` ([src/app_comm.c](../../src/app_comm.c)) encola `EV_APP_FRIEND_ROUTINE`. Es aceptado **tanto en `STATE_AUTHENTICATED` (`EMERGENCY_NONE`) como durante `is_in_emergency() == true`** ([src/app_state.c](../../src/app_state.c)): cancela cualquier diagnóstico háptico y reproduce `HAPTICS_PATTERN_FRIEND_MSG` (`2 × 200 ms @ 127`), **sin emitir `COMMAND_ACK (0x05)`** en `TX`.
 
 5. **Transiciones de estado y banderas**:
    - Solo el Subcaso 13B cambia estado: `joya_emergency_phase: EMERGENCY_ACKED (2) → EMERGENCY_PENDING_ACK (1)`, `emergency_alerts_active = true`, `current_retry_index = 1`.
 
 6. **Acciones locales y patrones hápticos**:
-   - 13A y 13B: `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms` ON, `100 ms` OFF).
-   - 13C (`0x43` en emergencia): `HAPTICS_PATTERN_FOLLOW_ME` = `[200 ms @ 100, 100 ms @ 0, 200 ms @ 100, 100 ms @ 0]` (`600 ms` totales, doble pulso corto).
-   - 13D (`0x44` sin emergencia): `HAPTICS_PATTERN_FRIEND_EMERGENCY` = `3` pares dobles separados por pausas de `350 ms`: `[200, 100, 200, 350, 200, 100, 200, 350, 200, 100, 200, 100]` (`2300 ms` totales, patrón SOS/alerta social distintivo, [src/haptics.c](../../src/haptics.c#L97-L110)).
+   - 13A y 13B: `HAPTICS_PATTERN_EMERGENCY` (`2000 ms @ 127, 100 ms @ 0`).
+   - 13C (`0x43` en emergencia) y 13D (`0x45` con o sin emergencia): `HAPTICS_PATTERN_FRIEND_MSG` = `[200 ms @ 127, 100 ms @ 0, 200 ms @ 127, 100 ms @ 0]` (`600 ms` totales, doble pulso corto).
+   - 13D (`0x44` sin emergencia): `HAPTICS_PATTERN_FRIEND_EMERGENCY` = `3` pares dobles separados por pausas de `350 ms` (`2300 ms` totales a amplitud `127`, [src/haptics.c](../../src/haptics.c)).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - 13A: ninguna trama BLE nueva inmediata.
    - 13B: `Notify TX = 04` + rampa de reintentos.
    - 13C (en emergencia): `RX = 43` → `Notify TX = 05`.
-   - 13D (sin emergencia): `RX = 44` → `Notify TX = 05`; `RX = 45` → aceptado en ATT sin `Notify TX`.
+   - 13D: `RX = 44` (sin emergencia) → `Notify TX = 05`; `RX = 45` (en `STATE_AUTHENTICATED`, con o sin emergencia) → sin `Notify TX`.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
    - Solo 13B escribe `joya/emergency = 0x01` (`1 B`).
@@ -892,234 +893,220 @@ sequenceDiagram
 
 ---
 
-## 21.6. Familia 4: Rutinas Cotidianas y Semántica *Last-Write-Wins* (UC-14 a UC-17)
+## 21.6. Familia 4: Eventos de Rutina *Stateless* con Confirmación `ACK` (`0x02` / `0x46`) (UC-14 a UC-17)
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant USR as "Usuaria (P0.13)"
-    participant WQ as "sysworkq (button / haptics)"
+    participant WQ as "sysworkq (button / retry / haptics)"
     participant FSM as "fsm_thread_id (app_state)"
-    participant NVS as "Settings / NVS (joya/routine)"
-    participant BLE as "ble_driver (TX ...5001)"
+    participant NVS as "Settings / NVS (joya/routine_event)"
+    participant BLE as "ble_driver (TX ...5001 / RX ...5002)"
     participant APP as "App Móvil"
 
-    Note over USR,APP: UC-14 / UC-15 (Conectado): Envío directo de Rutina ON (0x02) y OFF (0x03)
-    USR->>WQ: 1 clic corto (<500 ms) + 900 ms silencio
-    WQ->>FSM: EV_BTN_1_PULSE -> handle_routine_button(0x02)
-    FSM->>WQ: haptics_play(HAPTICS_PATTERN_ROUTINE_START: 700 ms ON)
-    FSM->>BLE: ble_send_event_authenticated(0x02) == 0
-    BLE-->>APP: Notify TX = 0x02 (COMMAND_ROUTINE, sin ACK de aplicación)
+    Note over USR,APP: UC-14 + UC-15: Evento de rutina conectado, repetición cada 5 s y ACK (0x46)
+    USR->>WQ: 1 clic (<5000 ms) + 900 ms silencio
+    WQ->>FSM: EV_BTN_1_PULSE -> handle_routine_button()
+    FSM->>WQ: play_routine_haptic() -> HAPTICS_PATTERN_ROUTINE (200 ms @ 127)
+    FSM->>NVS: routine_delivery_press(&routine) == true -> storage_save_pending_routine_event(true) [17 B: 0xA2 + app_id]
+    FSM->>BLE: send_pending_routine() -> ble_send_event_authenticated(0x02) == 0
+    BLE-->>APP: Notify TX = 0x02 (COMMAND_ROUTINE #1, sent_on_connection = true)
+    FSM->>WQ: auth_delivery_retry_work (+5000 ms, ROUTINE_REPEAT_INTERVAL_MS)
+    WQ->>FSM: t = +5 s (si aún no llegó 0x46) -> EV_AUTH_DELIVERY_RETRY -> Notify TX = 0x02 (#2)
+    APP->>BLE: Write RX (...5002) = 0x46 (COMMAND_ROUTINE_ACK)
+    BLE->>FSM: EV_APP_ROUTINE_ACK -> routine_delivery_ack(&routine) == true
+    FSM->>WQ: Cancela auth_delivery_retry_work
+    FSM->>NVS: storage_save_pending_routine_event(false) -> Tombstone 1 B [0x00]
 
-    USR->>WQ: Pulsación media (0,5..5 s) -> suelta
-    WQ->>FSM: EV_BTN_LONG_PRESS (inmediato a +50 ms de soltar, sin ventana de 900 ms)
-    FSM->>WQ: haptics_play(HAPTICS_PATTERN_ROUTINE_CANCEL: 2x200 ms)
-    FSM->>BLE: ble_send_event_authenticated(0x03) == 0
-    BLE-->>APP: Notify TX = 0x03 (COMMAND_END_ROUTINE)
+    Note over USR,NVS: UC-16 (Sin ACK / Desconectado): Deduplicación en slot único
+    APP--xBLE: Enlace desconectado (STATE_BONDED_DISCONNECTED, routine_delivery_disconnect)
+    USR->>FSM: 1 clic -> vibra 200 ms + persiste [0xA2, app_id[16]] (17 B)
+    USR->>FSM: 1 clic adicional antes de reconectar -> vibra 200 ms, routine_delivery_press() == false (0 escrituras Flash)
 
-    Note over USR,NVS: UC-16 (Desconectado): Reemplazo Last-Write-Wins y deduplicación Flash
-    APP--xBLE: Enlace desconectado (STATE_BONDED_DISCONNECTED)
-    USR->>FSM: 1 clic (EV_BTN_1_PULSE) -> vibra 700 ms
-    FSM->>NVS: settings_save_one("joya/routine", [0x02, app_id[16]], 17 B)
-    USR->>FSM: Hold 1 s (EV_BTN_LONG_PRESS) -> vibra 2x200 ms
-    FSM->>NVS: Sobrescribe "joya/routine" con [0x03, app_id[16]] (17 B)
-    USR->>FSM: Hold 1 s repetido (EV_BTN_LONG_PRESS) -> vibra 2x200 ms
-    FSM->>NVS: command == joya_pending_routine (0x03) -> No-op (0 escrituras Flash)
-
-    Note over FSM,APP: UC-17A: Reconexión y entrega automática de rutina pendiente
-    APP->>BLE: Reconecta, habilita CCC TX y envía APP_ID válido
+    Note over FSM,APP: UC-17A: Reconexión, envío de 0x02 y limpieza solo tras 0x46 de esa sesión
+    APP->>BLE: Reconecta, suscribe CCC TX y envía APP_ID válido
     BLE->>FSM: EV_APP_IDENTIFIER_RECEIVED -> STATE_AUTHENTICATED
     FSM-->>APP: Notify TX = 0x05 (COMMAND_ACK)
-    FSM->>BLE: send_pending_after_auth() -> send_pending_routine() -> Notify TX = 0x03
-    BLE-->>APP: 0x03 (COMMAND_END_ROUTINE)
-    FSM->>NVS: storage_save_pending_routine(0) -> Tombstone 1 B [0x00]
+    FSM->>BLE: send_pending_after_auth() -> send_pending_routine() -> Notify TX = 0x02 (+ timer 5 s)
+    APP->>BLE: Write RX = 0x46 -> Tombstone [0x00] en joya/routine_event
 ```
 
 ---
 
-### UC-14 — Rutina `ON` (`0x02` `COMMAND_ROUTINE`: conectado vs desconectado)
+### UC-14 — Evento de rutina *stateless* (`0x02` `COMMAND_ROUTINE`: conectado vs desconectado)
 
 1. **Precondiciones del sistema**:
-   - Unidad provisionada (`!is_app_id_empty() == true`), sin emergencia activa (`is_in_emergency() == false`), `suspended_idle == false`:
+   - Unidad provisionada (`!is_app_id_empty() == true`), sin emergencia activa (`is_in_emergency() == false`), `suspended_idle == false`, sin rutina pendiente previa (`routine.pending == false`):
      - **Subcaso 14A (Conectado)**: `current_state == STATE_AUTHENTICATED`, `current_conn_authenticated == true`, `notify_enabled == true`.
      - **Subcaso 14B (Desconectado o aún no autenticado)**: `STATE_BONDED_DISCONNECTED`, `STATE_UNPAIRED`, `STATE_SETUP_MODE`, `STATE_WAITING_NOTIFICATION_ENABLE` o `STATE_SETUP_WAITING_IDENTIFIER`.
    - *(Si `is_app_id_empty() == true` o `is_in_emergency() == true`, el evento es rechazado limpiamente sin vibrar ni escribir en NVS).*
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria realiza **1 clic corto** (`press_time_ms < 500 ms`) y no vuelve a tocar el botón durante los siguientes `900 ms` (p. ej. al salir de casa para iniciar una rutina de acompañamiento "Camino a casa").
+   - La usuaria realiza **1 clic** (`press_time_ms < 5000 ms`) y no vuelve a tocar el botón durante los siguientes `900 ms` (en `v2.4.0` la joya es *stateless* respecto a abrir/cerrar rutina: cada evento confirmado es interpretado por la app móvil según el estado de negocio de la usuaria, véase [docs/ROUTINE_PROTOCOL.md](../../docs/ROUTINE_PROTOCOL.md)).
 
 3. **Eventos de hardware e interrupciones**:
    - `2` interrupciones `GPIOTE` en `P0.13` (presión + liberación).
-   - Activación de `P0.07 = 1` y `TWIM0` (`800 ms`, si `battery_level == 0`).
-   - Subcaso 14A: transmisión GATT `Notify` (`0x02`) en `RADIO`. Subcaso 14B: escritura `NVMC` de `17 B` en `storage_partition`.
+   - Activación de `P0.07 = 1` y `TWIM0` (`300 ms` totales, si `battery_level == 0`).
+   - Escritura `NVMC` de `17 B` (`[0xA2, joya_app_id]`) en `storage_partition` (tanto en 14A como en 14B, antes del `ACK` `0x46`!), más transmisión GATT `Notify` (`0x02`) en `RADIO` en 14A.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. `debounce_work_handler()` ([src/button.c](../../src/button.c#L132-L135)) incrementa `pulse_count = 1` y agenda `click_window_work` a `900 ms`. Al expirar, `click_window_work_handler()` ([src/button.c](../../src/button.c#L148-L149)) encola `EV_BTN_1_PULSE`.
-   2. `process_event()` ([src/app_state.c](../../src/app_state.c#L880-L884)) invoca `handle_routine_button(COMMAND_ROUTINE)` ([src/app_state.c](../../src/app_state.c#L255-L271)):
-      - Evalúa `pending_routine_next(storage_get_pending_routine(), 0x02, !is_app_id_empty(), is_in_emergency())` ([include/pending_routine.h](../../include/pending_routine.h#L8-L15)). Como hay `APP_ID` y no hay emergencia, retorna `0x02`.
-      - Reproduce `haptics_play(HAPTICS_PATTERN_ROUTINE_START)`.
-      - **Subcaso 14A**: `current_state == STATE_AUTHENTICATED` y `ble_send_event_authenticated(0x02) == 0` → notifica `0x02` en `TX` (`...5001`) y llama `storage_save_pending_routine(0)` para limpiar cualquier pendiente anterior.
-      - **Subcaso 14B**: no está en `STATE_AUTHENTICATED` (o falló `ble_send_event_authenticated`) → llama `storage_save_pending_routine(0x02)` ([src/flash_memory.c](../../src/flash_memory.c#L146-L185)), actualizando `joya_pending_routine = 0x02`, copiando `pending_routine_owner = joya_app_id` y persistiendo `record[17] = {0x02, joya_app_id[0..15]}` en `joya/routine`.
-
-5. **Transiciones de estado y banderas**:
-   - `current_state`: invariante (p. ej. sigue en `STATE_AUTHENTICATED` en 14A o en `STATE_BONDED_DISCONNECTED` en 14B).
-   - `joya_pending_routine`: `0` en 14A; `0x02` en 14B.
-
-6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_ROUTINE_START` = `[700 ms @ 100, 100 ms @ 0]` (`800 ms` totales, pulso largo único; nótese que comparte exactamente los mismos escalones físicos que `HAPTICS_PATTERN_SETUP_MODE` en [src/haptics.c](../../src/haptics.c#L59-L62) y [src/haptics.c](../../src/haptics.c#L73-L76)).
-
-7. **Tramas BLE e interacción con la app móvil**:
-   - Subcaso 14A: `Notify TX` (`...5001`) = `02` (`COMMAND_ROUTINE`). **Importante**: a diferencia de `COMMAND_EMERGENCY (0x04)`, el protocolo de aplicación **no define `ACK` ni reintentos periódicos para rutinas**; se confía en el transporte confiable L2CAP/LL de la notificación GATT activa.
-   - Subcaso 14B: sin trama GATT inmediata (se entregará en **UC-17A** al reconectar).
-
-8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Subcaso 14A: `0` escrituras si `joya_pending_routine` ya era `0` limpio; `1 B` (`0x00`) si limpió una pendiente previa.
-   - Subcaso 14B: escritura de **`17 bytes`** (`[0x02, owner_app_id[0..15]]`) en `joya/routine` (salvo si ya valía `0x02` limpio).
-
-9. **Temporizadores y *work items* involucrados**:
-   - `debounce_work` (`50 ms`), `click_window_work` (`900 ms`), `haptics_pattern_work` (`800 ms`).
-
-10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Observación operativa en desconexión *(a)*:** a diferencia de `EV_BTN_EMERGENCY` ([src/app_state.c](../../src/app_state.c#L749-L757)), `handle_routine_button()` **no invoca `start_advertising_with_ibeacon()`**. En operación normal desconectada (`STATE_BONDED_DISCONNECTED`) esto es transparente porque el advertising + iBeacon ya están encendidos de forma continua; pero si la unidad estaba en `STATE_UNPAIRED` (p. ej. en los primeros `60 s` tras un reinicio antes de confirmarse la batería, o tras vencer los `90 s` de un `STATE_SETUP_MODE`), la rutina queda guardada en NVS y esperará a que venza el minuto inicial del ADC (o a que la usuaria haga `2 clics`) para encender la radio y sincronizarse.
-
----
-
-### UC-15 — Rutina `OFF` (`0x03` `COMMAND_END_ROUTINE`: pulsación `0,5..5 s` conectado vs desconectado)
-
-1. **Precondiciones del sistema**:
-   - Idénticas a **UC-14**: `!is_app_id_empty() == true`, `is_in_emergency() == false`, `suspended_idle == false` (conectado en `STATE_AUTHENTICATED` o desconectado). El firmware es *stateless* respecto a si una rutina lógica estaba "abierta" en el servidor: permite emitir `0x03` en cualquier momento en que la usuaria desee finalizar su rutina.
-
-2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria mantiene presionado el botón entre **`500 ms` (`BUTTON_ROUTINE_CANCEL_HOLD_MS`) y `4999 ms` (`< BUTTON_SUSPEND_HOLD_MS`)** y lo suelta (p. ej. al llegar sana y salva a su destino).
-
-3. **Eventos de hardware e interrupciones**:
-   - `2` interrupciones `GPIOTE` en `P0.13` (presión en `t = 0` y liberación en `500 ms <= Δt < 5000 ms`).
-   - Activación de `P0.07 = 1` y `TWIM0` (`600 ms` totales para `HAPTICS_PATTERN_ROUTINE_CANCEL`).
-   - Envío BLE `Notify` (`0x03`) si está autenticada, o escritura NVS (`17 B`) si está desconectada.
-
-4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. Al presionar (`debounce_work` a `+50 ms`), `debounce_work_handler()` ([src/button.c](../../src/button.c#L84-L96)) registra `press_start_ms`, arma `factory_hold_work` (`15 s`) y cancela `click_window_work` si había pulsos cortos previos.
-   2. Al soltar con `500 <= press_time_ms < 5000` ([src/button.c](../../src/button.c#L102-L129)), cancela `factory_hold_work` y `click_window_work`, anula `pulse_count = 0` (descartando cualquier clic corto que hubiera precedido inmediatamente a esta pulsación media) y encola **de inmediato** `EV_BTN_LONG_PRESS` **sin esperar los `900 ms` de `CLICK_WINDOW_MS`**.
-   3. En `fsm_thread_id`, `process_event()` ([src/app_state.c](../../src/app_state.c#L880-L884)) llama `handle_routine_button(COMMAND_END_ROUTINE)` ([src/app_state.c](../../src/app_state.c#L255-L271)):
-      - Vibra `HAPTICS_PATTERN_ROUTINE_CANCEL`.
-      - Conectado (`STATE_AUTHENTICATED`): notifica `0x03` en `TX` (`...5001`) y limpia pendiente con `storage_save_pending_routine(0)`.
-      - Desconectado: persiste `[0x03, joya_app_id[0..15]]` (`17 B`) en `joya/routine`.
+   1. `debounce_work_handler()` ([src/button.c](../../src/button.c)) incrementa `pulse_count = 1` y agenda `click_window_work` a `900 ms`. Al expirar, `click_window_work_handler()` encola `EV_BTN_1_PULSE`.
+   2. `process_event()` ([src/app_state.c](../../src/app_state.c)) invoca `handle_routine_button()`:
+      - Comprueba `!is_app_id_empty()` y `!is_in_emergency()`.
+      - Ejecuta siempre `play_routine_haptic()` → `haptics_play(HAPTICS_PATTERN_ROUTINE)`.
+      - Llama `routine_delivery_press(&routine)` ([include/routine_delivery.h](../../include/routine_delivery.h)): fija `routine.pending = true`, `routine.sent_on_connection = false` y devuelve `true`.
+      - Persiste inmediatamente `storage_save_pending_routine_event(true)` ([src/flash_memory.c](../../src/flash_memory.c)): escribe `record[17] = {0xA2, joya_app_id[0..15]}` en `"joya/routine_event"`.
+      - **Subcaso 14A**: llama `send_pending_routine()` → `ble_send_event_authenticated(COMMAND_ROUTINE)` (`0x02` en `TX` `...5001`). Si retorna `0`, marca `routine_delivery_sent(&routine)` (`sent_on_connection = true`) y programa `auth_delivery_retry_work` a **`ROUTINE_REPEAT_INTERVAL_MS = 5000 ms`** (si fallara transitoriamente con error `!= -ENOTCONN`, programa reintento corto a **`200 ms`**).
+      - **Subcaso 14B**: al no estar en `STATE_AUTHENTICATED`, `send_pending_routine()` no transmite y el evento queda respaldado en `"joya/routine_event"` esperando reconexión (**UC-17A**).
 
 5. **Transiciones de estado y banderas**:
    - `current_state`: invariante.
-   - `joya_pending_routine`: `0` (conectado) o `0x03` (desconectado).
+   - `routine.pending`: `false → true`; `routine.sent_on_connection`: `true` en 14A, `false` en 14B.
 
 6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_ROUTINE_CANCEL` = `[200 ms @ 100, 100 ms @ 0, 200 ms @ 100, 100 ms @ 0]` (`600 ms` totales, doble pulso corto claramente diferenciable del pulso único de `700 ms` de inicio de rutina, [src/haptics.c](../../src/haptics.c#L78-L83)).
+   - `HAPTICS_PATTERN_ROUTINE` = `[200 ms @ 127, 100 ms @ 0]` (`300 ms` totales, pulso único breve y discreto en `v2.4.0`, [src/haptics.c](../../src/haptics.c)).
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Conectado: `Notify TX` (`...5001`) = `03` (`COMMAND_END_ROUTINE`, `1 B`, sin `ACK` de aplicación).
-   - Desconectado: diferido hasta reconexión (**UC-17A**).
+   - Subcaso 14A: `Notify TX` (`...5001`) = `02` (`COMMAND_ROUTINE`), **retransmitido cada `5000 ms`** mientras el enlace siga autenticado y la app no envíe `0x46` (`COMMAND_ROUTINE_ACK`).
+   - Subcaso 14B: sin trama GATT inmediata (se entregará en **UC-17A** al reconectar).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Desconectado: `17 B` (`[0x03, owner_app_id[0..15]]`) en `joya/routine`.
+   - Escritura de **`17 bytes`** (`[0xA2, owner_app_id[0..15]]`, constante `ROUTINE_EVENT_RECORD_ACTIVE = 0xA2`) en `"joya/routine_event"`.
 
 9. **Temporizadores y *work items* involucrados**:
-   - `debounce_work` (`50 ms`), `factory_hold_work` (armado a `15 s` al pulsar y cancelado al soltar), `haptics_pattern_work` (`600 ms`).
+   - `debounce_work` (`50 ms`), `click_window_work` (`900 ms`), `haptics_pattern_work` (`300 ms`), `auth_delivery_retry_work` (`5000 ms` o `200 ms` en 14A).
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Respuesta táctil inmediata al soltar *(c)*:** como `EV_BTN_LONG_PRESS` no pasa por `click_window_work` (`900 ms`), la vibración de cancelación comienza apenas **`~50–65 ms`** después de levantar el dedo del botón (`50 ms` debounce + `10 ms` wake del `DRV2605`).
-    - **Frontera con suspensión (`5000 ms`)**: si la usuaria retiene el botón involuntariamente `>= 5000 ms`, el gesto deja de ser `EV_BTN_LONG_PRESS` y se convierte en `EV_BTN_SUSPEND_REQUEST` (**UC-22**), apagando el enlace BLE sin enviar `0x03`.
+    - **Entrega confiable *at-least-once* extremo a extremo *(b)/(a)*:** al persistir `"joya/routine_event"` **antes** de recibir `0x46` y repetir `0x02` cada `5 s`, una caída de enlace en vuelo o un bloqueo temporal de la app en segundo plano ya no pierde el evento de rutina.
 
 ---
 
-### UC-16 — Rutinas consecutivas desconectadas (reemplazo *last-write-wins* en `joya/routine`)
+### UC-15 — Confirmación de rutina (`0x46` `COMMAND_ROUTINE_ACK`) y retiro del antiguo `0x03` (`0,5..5 s`)
 
 1. **Precondiciones del sistema**:
-   - Dispositivo desconectado (`STATE_BONDED_DISCONNECTED`), con `APP_ID` válido, `is_in_emergency() == false`, `joya_pending_routine == 0`.
+   - Sesión en `STATE_AUTHENTICATED` (`ble_is_authenticated_conn(conn) == true`) con un evento de rutina enviado en la conexión actual (`routine.pending == true`, `routine.sent_on_connection == true`) y `auth_delivery_retry_work` corriendo a `5000 ms` (**UC-14A** o **UC-17A**).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - Estando sin teléfono cerca (p. ej. en el subterráneo o con el móvil sin batería), la usuaria ejecuta varios gestos sucesivos de rutina:
-     1. `1 clic` → Rutina `ON` (`0x02`).
-     2. Pulsación de `1 s` → Rutina `OFF` (`0x03`).
-     3. Pulsación de `1 s` nuevamente → Rutina `OFF` (`0x03` repetida).
-     4. `1 clic` → Rutina `ON` (`0x02`).
+   - La app móvil procesa `0x02` (`COMMAND_ROUTINE`) y escribe **`0x46` (`COMMAND_ROUTINE_ACK`)** en `RX` (`...5002`).
+   - *(Nota evolutiva sobre pulsaciones de `0,5..5 s` en `v2.4.0`)*: en `v2.4.0` se eliminaron `BUTTON_ROUTINE_CANCEL_HOLD_MS = 500`, `EV_BTN_LONG_PRESS` y `COMMAND_END_ROUTINE (0x03)`. Cualquier pulsación liberada en `< 5000 ms` cuenta ahora como un clic normal hacia `pulse_count`.
 
 3. **Eventos de hardware e interrupciones**:
-   - Interrupciones `GPIOTE` y patrones hápticos en **cada uno** de los 4 gestos, pero **solo 3 escrituras reales en Flash `NVMC`** (el paso 3 es suprimido por deduplicación en RAM).
+   - Recepción BLE ATT (`0x46`) en `RADIO` → escritura de tombstone `1 B` (`0x00`) en Flash `NVMC` (`storage_partition`). Sin actividad en `P0.07`/`TWIM0` ni notificación `0x05` de vuelta.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - En cada gesto, `handle_routine_button(command)` ([src/app_state.c](../../src/app_state.c#L255-L271)) consulta `pending_routine_next(current, generated, true, false)` ([include/pending_routine.h](../../include/pending_routine.h#L8-L15)), que devuelve siempre `generated` (`generated != 0 ? generated : current`).
-   - Luego `storage_save_pending_routine(command)` ([src/flash_memory.c](../../src/flash_memory.c#L146-L185)) evalúa:
-     - **Paso 1 (`0 → 0x02`)**: `0x02 != 0` → escribe `17 B` (`[0x02, app_id]`) en NVS.
-     - **Paso 2 (`0x02 → 0x03`)**: `0x03 != 0x02` → **sobrescribe** `joya/routine` con `17 B` (`[0x03, app_id]`).
-     - **Paso 3 (`0x03 → 0x03`)**: cumple `if (command == joya_pending_routine && !pending_routine_dirty) return 0;` ([src/flash_memory.c](../../src/flash_memory.c#L158-L160)) → **retorna `0` inmediatamente sin llamar a `settings_save_one()`**.
-     - **Paso 4 (`0x03 → 0x02`)**: `0x02 != 0x03` → **sobrescribe** `joya/routine` con `17 B` (`[0x02, app_id]`).
+   1. **Hilo `BT RX`**: `on_rx_write_handler()` ([src/app_comm.c](../../src/app_comm.c)) traduce `0x46` a `EV_APP_ROUTINE_ACK`.
+   2. **Hilo `fsm_thread_id`**: `process_event()` verifica `current_state == STATE_AUTHENTICATED && ble_is_authenticated_conn(entry->conn)` y evalúa `routine_delivery_ack(&routine)` ([include/routine_delivery.h](../../include/routine_delivery.h)):
+      - **Si `routine.pending && routine.sent_on_connection` es `true`**: pone `pending = false` y `sent_on_connection = false`, cancela `auth_delivery_retry_work` (si `!auth_ack_pending`) e invoca `storage_save_pending_routine_event(false)` grabando `0x00` (`1 B`) en `"joya/routine_event"`.
+      - **Guarda anti-ACK rezagado (`sent_on_connection == false`)**: como verifica [tests/test_routine_delivery.c](../../tests/test_routine_delivery.c), si llegara un `0x46` huérfano antes de que `0x02` haya sido efectivamente transmitido en la conexión vigente, `routine_delivery_ack()` retorna `false` y **no** borra el evento pendiente!
 
 5. **Transiciones de estado y banderas**:
-   - `joya_pending_routine`: `0 → 0x02 → 0x03 → 0x03 → 0x02`.
+   - `current_state`: permanece en `STATE_AUTHENTICATED`.
+   - `routine.pending`: `true → false`; `routine.sent_on_connection`: `true → false`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Paso 1: `700 ms`; Paso 2: `2 × 200 ms`; Paso 3: `2 × 200 ms` (vibra igual aunque NVS deduplica); Paso 4: `700 ms`.
+   - **Sin vibración** al recibir `0x46` (la usuaria ya sintió el pulso de `200 ms` al presionar el botón).
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Al reconectar posteriormente, la app móvil recibirá **únicamente un paquete de rutina** en `TX` (`...5001`): el último estado deseado (`02` tras el Paso 4, o `03` si se hubiera detenido en el Paso 3).
+   - App → Joya (`RX ...5002`): `46` (`COMMAND_ROUTINE_ACK`, `1 B`). **No** genera `0x05` (`COMMAND_ACK`) en `TX`; cesa la repetición cada `5 s` de `0x02`.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Cada cambio efectivo de valor añade una entrada de `17 B` de datos + metadatos NVS (`8 B` ATE + clave `"joya/routine"` = `~38 B` totales por mutación en el sector activo de `4096 B` de NVS); las repeticiones idénticas consumen **`0 bytes`** de desgaste Flash.
+   - `1 B` (`0x00`) en `"joya/routine_event"`.
 
 9. **Temporizadores y *work items* involucrados**:
-   - `debounce_work`, `click_window_work` (en clics simples) y `haptics_pattern_work`.
+   - Cancelación de `auth_delivery_retry_work`.
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Justificación de diseño (*last-write-wins* vs cancelación por pares o cola FIFO) *(b)*:** verificada explícitamente en [tests/test_pending_routine.c](../../tests/test_pending_routine.c#L15-L18) (`/* OFF replaces ON; no queue or pair cancellation. */`). Si la usuaria inició su rutina estando aún **conectada** al salir de casa (`0x02` ya entregado en vivo), perdió cobertura en el trayecto y al llegar a destino mantiene presionado para finalizarla (`0x03`), `joya/routine` debe retener `0x03`; y si estuvo desconectada todo el tiempo, hizo `ON` y luego `OFF`, enviar el estado final `0x03` permite a la app cerrar cualquier rutina previa o ignorar un cierre idempotente sin reproducir un historial ruidoso de aperturas/cierres vencidos, acotando además el uso de RAM y Flash a una sola ranura fija.
+    - Libera el slot de rutina para futuros eventos `1 clic`. Si un `0x46` se perdiera en el aire, `auth_delivery_retry_work` reenviará `0x02` a los `5 s` y la app debe responder idempotentemente con un nuevo `0x46`.
 
 ---
 
-### UC-17 — Comandos pendientes tras reconexión y descarte prioritario de rutina ante emergencia
+### UC-16 — Pulsaciones repetidas de rutina antes de `ACK` (deduplicación en slot único `routine_delivery_t`)
 
 1. **Precondiciones del sistema**:
-   - Dispositivo desconectado (`STATE_BONDED_DISCONNECTED`) con una rutina pendiente almacenada en RAM y NVS (`joya_pending_routine == 0x02` o `0x03`, `joya/routine` = `17 B`). Se bifurca en dos flujos críticos:
+   - Dispositivo con `APP_ID` válido, `is_in_emergency() == false`, y un evento de rutina **aún pendiente de confirmación** (`routine.pending == true`), ya sea por estar desconectado (`STATE_BONDED_DISCONNECTED`) o por estar conectado esperando `0x46`.
+
+2. **Acciones de la usuaria / estímulo externo**:
+   - La usuaria realiza uno o varios gestos adicionales de **`1 clic`** antes de que el primer evento haya sido confirmado con `0x46`.
+
+3. **Eventos de hardware e interrupciones**:
+   - Interrupciones `GPIOTE` y pulso háptico de `200 ms` en cada `1 clic`, pero **cero escrituras adicionales en Flash `NVMC`**.
+
+4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
+   - En cada `EV_BTN_1_PULSE`, `handle_routine_button()` ([src/app_state.c](../../src/app_state.c)):
+     1. Reproduce igualmente `play_routine_haptic()` (`200 ms @ 127`).
+     2. Evalúa `routine_delivery_press(&routine)` ([include/routine_delivery.h](../../include/routine_delivery.h#L16-L24)): como `routine.pending` ya es `true`, **retorna `false` sin alterar `sent_on_connection`**.
+     3. Al ser `false`, **no** llama `storage_save_pending_routine_event(true)` (evitando desgaste en NVS) y solo invoca `send_pending_routine()` si aún no se había enviado en la conexión actual (`!routine.sent_on_connection`).
+
+5. **Transiciones de estado y banderas**:
+   - `routine.pending`: permanece en `true` (`sent_on_connection` se conserva sin reiniciar).
+
+6. **Acciones locales y patrones hápticos**:
+   - Vibra `HAPTICS_PATTERN_ROUTINE` (`200 ms`) en cada clic individual.
+
+7. **Tramas BLE e interacción con la app móvil**:
+   - No encola múltiples eventos separados: la app móvil recibe el único evento pendiente (`0x02` + reintentos cada `5 s`) hasta responder `0x46`.
+
+8. **Lecturas y escrituras en NVS (`Settings`)**:
+   - **`0 bytes`** escritos en Flash en las repeticiones mientras `routine.pending == true`.
+
+9. **Temporizadores y *work items* involucrados**:
+   - `debounce_work`, `click_window_work` y `haptics_pattern_work` (`300 ms`).
+
+10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
+    - **Justificación de diseño *(b)*:** verificado en [tests/test_routine_delivery.c](../../tests/test_routine_delivery.c) y [docs/ROUTINE_PROTOCOL.md](../../docs/ROUTINE_PROTOCOL.md). Acota el estado en RAM a `2 booleanos` y el uso de NVS a una sola escritura activa por ciclo de rutina, evitando que toques ansiosos fuera de cobertura generen una ráfaga de toggles contradictorios al reconectar.
+
+---
+
+### UC-17 — Entrega tras reconexión y preempción prioritaria de rutina ante emergencia
+
+1. **Precondiciones del sistema**:
+   - Dispositivo desconectado (`STATE_BONDED_DISCONNECTED`) con un evento de rutina pendiente en RAM y NVS (`routine.pending == true`, `"joya/routine_event"` = `[0xA2, app_id]`). Se bifurca en dos flujos críticos:
      - **Subcaso 17A (Reconexión limpia sin emergencia)**: `joya_emergency_phase == EMERGENCY_NONE`.
-     - **Subcaso 17B (Ocurrencia de emergencia antes de lograr entregar la rutina)**: la usuaria dispara `3 clics` (`EV_BTN_EMERGENCY`) mientras `joya_pending_routine != 0`.
+     - **Subcaso 17B (Ocurrencia de emergencia antes de confirmar la rutina)**: la usuaria dispara `3+ clics` (`EV_BTN_EMERGENCY`) mientras `routine.pending == true`.
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - Subcaso 17A: el teléfono vuelve al alcance RF y se autentica.
-   - Subcaso 17B: la usuaria sufre una emergencia y pulsa `3 clics` antes de reconectar, y minutos después el teléfono reconecta y se autentica.
+   - Subcaso 17A: el teléfono vuelve al alcance RF, se autentica y responde `0x46`.
+   - Subcaso 17B: la usuaria sufre una emergencia y pulsa `3+ clics` antes de recibir `0x46`, y minutos después el teléfono reconecta y se autentica.
 
 3. **Eventos de hardware e interrupciones**:
-   - Subcaso 17A: conexión/autenticación BLE + escritura NVS de tombstone `1 B` (`0x00`) tras enviar la rutina.
-   - Subcaso 17B: `GPIOTE` (`3 clics`) → **dos escrituras NVS ordenadas** (`joya/routine = 0x00` primero, `joya/emergency = 0x01` segundo) + vibración `2000 ms` → posterior conexión BLE y envío exclusivo de `0x04`.
+   - Subcaso 17A: conexión/autenticación BLE + envío de `0x02` + recepción de `0x46` → escritura NVS de tombstone `1 B` (`0x00`).
+   - Subcaso 17B: `GPIOTE` (`3+ clics`) → **dos escrituras NVS ordenadas** (`joya/routine_event = 0x00` primero, `joya/emergency = 0x01` segundo) + vibración `2000 ms` → posterior conexión BLE y envío exclusivo de `0x04`.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Subcaso 17A (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L231-L253))**:
+   - **Subcaso 17A (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c))**:
      1. Al autenticar `APP_ID` (**UC-04**), `send_pending_after_auth()` comprueba `emergency_phase_needs_notification(EMERGENCY_NONE) == false` y llama `send_pending_routine()`.
-     2. `send_pending_routine()` lee `command = storage_get_pending_routine()` (`0x02` o `0x03`), verifica `current_state == STATE_AUTHENTICATED && !is_in_emergency()` e invoca `ble_send_event_authenticated(command)`.
-     3. **Solo si `ble_send_event_authenticated(command) == 0`**, invoca `storage_save_pending_routine(0)`, grabando el tombstone de `1 byte` (`0x00`) en `joya/routine`. *(Si `bt_gatt_notify` fallara por falta de buffers TX, conserva `joya_pending_routine` intacto para la próxima reconexión o re-habilitación de `CCC`)*.
-   - **Subcaso 17B (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L721-L734) y [src/flash_memory.c](../../src/flash_memory.c#L240-L245))**:
+     2. `send_pending_routine()` verifica `routine.pending && current_state == STATE_AUTHENTICATED && !is_in_emergency()` e invoca `ble_send_event_authenticated(COMMAND_ROUTINE)` (`0x02`).
+     3. Si retorna `0`, marca `routine_delivery_sent(&routine)` (`sent_on_connection = true`) y agenda `auth_delivery_retry_work` a `5000 ms`. Recién cuando la app responde `0x46` (**UC-15**) se graba `0x00` en `"joya/routine_event"`.
+   - **Subcaso 17B (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c) y [src/flash_memory.c](../../src/flash_memory.c))**:
      1. Al procesar `EV_BTN_EMERGENCY`, ejecuta en orden estricto:
-        - `storage_save_pending_routine(0)` → limpia `joya_pending_routine = 0` y `pending_routine_owner = {0}` en RAM y graba `0x00` (`1 B`) en `joya/routine` (NVS).
-        - `storage_save_emergency_phase(EMERGENCY_PENDING_ACK)` → fija `joya_emergency_phase = 1` y graba `0x01` en `joya/emergency` (NVS).
-     2. Mientras `is_in_emergency() == true`, cualquier intento posterior de pulsar rutina es bloqueado tanto en `process_event()` ([src/app_state.c](../../src/app_state.c#L862-L872)) como en `storage_save_pending_routine()` (`return -EBUSY` en [src/flash_memory.c](../../src/flash_memory.c#L155-L157)).
-     3. Al reconectar y autenticar, `send_pending_after_auth()` entra por la rama `if (emergency_phase_needs_notification(...))` y envía únicamente `0x04` (`COMMAND_EMERGENCY`).
+        - `routine_delivery_clear(&routine)` y `storage_save_pending_routine_event(false)` → limpia `joya_pending_routine_event = false` y `pending_routine_owner = {0}` en RAM y graba `0x00` (`1 B`) en `"joya/routine_event"`.
+        - `storage_save_emergency_phase(EMERGENCY_PENDING_ACK)` → fija `joya_emergency_phase = 1` y graba `0x01` en `"joya/emergency"`.
+     2. Mientras `is_in_emergency() == true`, cualquier intento posterior de pulsar `1 clic` es bloqueado tanto en `process_event()` como en `storage_save_pending_routine_event()` (`return -EBUSY`).
+     3. Al reconectar y autenticar, `send_pending_after_auth()` entra por `if (emergency_phase_needs_notification(...))` y envía únicamente `0x04` (`COMMAND_EMERGENCY`).
 
 5. **Transiciones de estado y banderas**:
-   - Subcaso 17A: `joya_pending_routine: 0x02/0x03 → 0` tras `bt_gatt_notify` exitoso.
-   - Subcaso 17B: `joya_pending_routine: 0x02/0x03 → 0` y `joya_emergency_phase: 0 → 1` en el instante mismo del triple clic.
+   - Subcaso 17A: `routine.sent_on_connection: false → true` al enviar `0x02`, y `routine.pending: true → false` al recibir `0x46`.
+   - Subcaso 17B: `routine.pending: true → false` y `joya_emergency_phase: 0 → 1` en el instante mismo del triple clic.
 
 6. **Acciones locales y patrones hápticos**:
-   - Subcaso 17A: `HAPTICS_PATTERN_ACK_CONNECTION` (`3 × 200 ms`) al autenticar.
-   - Subcaso 17B: `HAPTICS_PATTERN_EMERGENCY_START` (`2000 ms`) al disparar la emergencia, y `HAPTICS_PATTERN_ACK_CONNECTION` al reconectar.
+   - Subcaso 17A: sin vibración al reconectar ni al recibir `0x46`.
+   - Subcaso 17B: `HAPTICS_PATTERN_EMERGENCY` (`2000 ms`) al disparar la emergencia y nuevamente al reconectar si sigue en `EMERGENCY_PENDING_ACK`.
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Subcaso 17A: `TX` emite `05` (`COMMAND_ACK` de auth) seguido inmediatamente en el mismo turno de `process_event()` por `02` o `03`.
-   - Subcaso 17B: `TX` emite `05` (`COMMAND_ACK` de auth) seguido por `04` (`COMMAND_EMERGENCY`) + rampa de reintentos; la rutina vieja jamás se transmite.
+   - Subcaso 17A: `TX` emite `05` (`COMMAND_ACK` de auth) seguido inmediatamente por `02` (`COMMAND_ROUTINE`, repetido cada `5 s` hasta recibir `RX = 46`).
+   - Subcaso 17B: `TX` emite `05` seguido por `04` (`COMMAND_EMERGENCY`) + rampa de reintentos; la rutina vieja jamás se transmite.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - Uso de tombstone compacto de **`1 byte` (`0x00`)** en `settings_save_one("joya/routine", record, 1)` ([src/flash_memory.c](../../src/flash_memory.c#L177-L178)) en lugar de `settings_delete()` durante operación normal.
+   - Tombstone compacto de **`1 byte` (`0x00`)** en `settings_save_one("joya/routine_event", record, 1)` ([src/flash_memory.c](../../src/flash_memory.c)). *(Cualquier clave legacy `"joya/routine"` de versiones previas es ignorada en `settings_load()` sin reescribir Flash y solo se borra en `storage_factory_reset()`).*
 
 9. **Temporizadores y *work items* involucrados**:
-   - Ninguno en 17A; `emergency_retry_work` (`1→2→5→10→30 s`) en 17B.
+   - `auth_delivery_retry_work` (`5000 ms`) en 17A; `emergency_retry_work` (`1→2→5→10→30 s`) en 17B.
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Doble barrera frente a corte de alimentación o rollback OTA *(b)/(a)*:**
-      1. *Por qué se graba el tombstone `joya/routine = 0` ANTES de `joya/emergency = 1`* ([src/app_state.c](../../src/app_state.c#L722-L727)): si el equipo hiciera un rollback OTA posterior o se cortara la energía entre ambas escrituras, la rutina ya quedó invalidada.
-      2. *Qué ocurre si se corta la energía después de escribir `joya/emergency = 1` cuando el tombstone había fallado*: en el siguiente arranque, `storage_init()` ([src/flash_memory.c](../../src/flash_memory.c#L241-L245), verificado en [tests/test_pending_storage.c](../../tests/test_pending_storage.c#L138-L143)) detecta `joya_pending_routine != 0 && joya_emergency_phase != EMERGENCY_NONE` e invoca inmediatamente `storage_save_pending_routine(0)`, garantizando consistencia atómica lógica tras cualquier corte de energía.
+    - **Doble barrera frente a corte de alimentación o actualización OTA *(b)/(a)*:**
+      1. Se graba el tombstone `joya/routine_event = 0` **antes** de `joya/emergency = 1`.
+      2. Si se corta la energía cuando el tombstone hubiera fallado pero `joya/emergency = 1` sí se grabó, en el siguiente arranque `storage_init()` ([src/flash_memory.c](../../src/flash_memory.c), verificado en [tests/test_pending_storage.c](../../tests/test_pending_storage.c)) detecta `joya_pending_routine_event && joya_emergency_phase != EMERGENCY_NONE` e invoca inmediatamente `storage_save_pending_routine_event(false)`.
 
 ---
 
@@ -1135,20 +1122,20 @@ sequenceDiagram
     participant BLE as "ble_driver (5301/5302 + Adv)"
     participant APP as "App Móvil"
 
-    Note over BAT,APP: UC-18 + UC-19: Operación Nivel 0 (>3000 mV) y caída a Nivel 1 (<=3000 mV)
-    BAT->>BLE: Cada 60 s: Notify BATTERY_MEASUREMENT (...5302) = mV uint16 LE
-    BAT->>BAT: t=T0: VBAT=2980 mV (<=3000) != confirmed(0) -> verifying=true (0 votos)
-    BAT->>BAT: t=T0+10..T0+60 s: 6 muestras cada 10 s (>=5 votos <=3000 mV)
+    Note over BAT,APP: UC-18 + UC-19: Operación Nivel 0 (>3500 mV), consulta 0x73 y caída a Nivel 1 (<=3500 mV)
+    BAT->>BLE: Cada 60 s (o al recibir RX 0x73): Notify BATTERY_MEASUREMENT (...5302) = mV uint16 LE
+    BAT->>BAT: t=T0: VBAT=3480 mV (<=3500) != confirmed(0) -> verifying=true (0 votos)
+    BAT->>BAT: t=T0+10..T0+60 s: 6 muestras cada 10 s (>=5 votos <=3500 mV)
     BAT->>FSM: EV_BATTERY_LEVEL_1
     FSM->>HAP: haptics_set_allowed(false) -> detiene vibración, P0.07=0, suspende i2c0
     FSM-->>APP: Notify BATTERY_CHANGE (...5301) = 0x01 (Radio y emergencias siguen activas)
 
-    Note over BAT,APP: UC-20: Caída a Nivel 2 crítico (<=2900 mV) y ventana manual de 5 min
-    BAT->>BAT: 1 muestra disparadora + 6 muestras a 10 s (>=5 votos <=2900 mV)
+    Note over BAT,APP: UC-20: Caída a Nivel 2 crítico (<=3400 mV) y ventana de 5 min (2 o 3+ clics)
+    BAT->>BAT: 1 muestra disparadora + 6 muestras a 10 s (>=5 votos <=3400 mV)
     BAT->>FSM: EV_BATTERY_LEVEL_2 (sin OTA activa ni ventana crítica)
     FSM-->>APP: Notify BATTERY_CHANGE (...5301) = 0x02
     FSM->>BLE: enter_critical_idle() -> critical_idle=true, suspended_idle=true, ble_disconnect()
-    USR->>FSM: Doble clic (EV_BTN_2_PULSE) en reposo crítico
+    USR->>FSM: Doble clic (EV_BTN_2_PULSE) o Triple clic (EV_BTN_EMERGENCY) en reposo crítico
     FSM->>BLE: start_critical_window() -> Adv "Joya" + iBeacon ...6001, critical_window_work (5 min)
     FSM->>FSM: Expiran 5 min -> EV_CRITICAL_WINDOW_TIMEOUT -> enter_critical_idle()
 
@@ -1161,29 +1148,29 @@ sequenceDiagram
 
 ---
 
-### UC-18 — Operación estacionaria en batería normal (Nivel 0: confirmación a `60 s` y telemetría `BATTERY_MEASUREMENT`)
+### UC-18 — Operación estacionaria en batería normal (Nivel 0 `> 3500 mV`, telemetría `BATTERY_MEASUREMENT` y diagnóstico `0x73`)
 
 1. **Precondiciones del sistema**:
-   - Tensión real de batería `VBAT > 3000 mV` (`BATTERY_LEVEL_1_MV`, [include/battery.h](../../include/battery.h#L12)), canal `SAADC` inicializado en `AIN7` (`P0.31`) sobre el divisor resistivo externo `120 kΩ` arriba / `82 kΩ` abajo ([src/battery.c](../../src/battery.c#L15-L16)).
+   - Tensión real de batería `VBAT > 3500 mV` (`BATTERY_LEVEL_1_MV`, [include/battery.h](../../include/battery.h#L12)), canal `SAADC` inicializado en `AIN7` (`P0.31`) sobre el divisor resistivo externo `120 kΩ` arriba / `82 kΩ` abajo ([src/battery.c](../../src/battery.c#L15-L16)).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - Uso cotidiano continuo sin intervención especial; opcionalmente una app móvil conectada y autenticada con los descriptores `CCC` de `BATTERY_CHANGE` (`...5301`) y `BATTERY_MEASUREMENT` (`...5302`) habilitados.
+   - Uso cotidiano continuo sin intervención especial; opcionalmente una app móvil conectada y autenticada con los descriptores `CCC` de `BATTERY_CHANGE` (`...5301`) y `BATTERY_MEASUREMENT` (`...5302`) habilitados, o enviando `0x73` (`COMMAND_BATTERY_DIAGNOSTIC`) bajo demanda.
 
 3. **Eventos de hardware e interrupciones**:
    - Conversión analógico-digital `SAADC` single-ended en `AIN7` (`12 bits`, ganancia `1/3`, referencia interna `0,6 V` → fondo de escala `1800 mV` en pin, equivalente a `4434 mV` en `VBAT`, tiempo de adquisición `40 µs`, [boards/joya/joya_nrf52/joya_nrf52_nrf52832.dts](../../boards/joya/joya_nrf52/joya_nrf52_nrf52832.dts#L111-L118)).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    1. **Arranque (`t = 0..60 s`)**:
-      - `battery_init()` ([src/battery.c](../../src/battery.c#L67-L70)) toma una muestra puntual; si `voltage_mv > 3000`, llama `haptics_set_allowed(true)` para habilitar la vibración de inmediato.
-      - `battery_monitor_start()` lanza `battery_monitor_work` con `K_NO_WAIT`. En `t ≈ 0 s`, `confirmed_level` vale `BATTERY_STATE_UNKNOWN (-1)`, por lo que `battery_classify(voltage_mv) (0) != -1` activa `verifying = true` (`verification_count = 0`, `votes = {0,0,0}`) y agenda `10 s` ([src/battery.c](../../src/battery.c#L284-L291)).
-      - En `t = 10, 20, 30, 40, 50, 60 s`, `was_verifying` es `true`: acumula `6` votos en `votes[BATTERY_STATE_NORMAL]`. En `t ≈ 60 s`, `battery_finish_verification()` ([src/battery.c](../../src/battery.c#L192-L207)) confirma `confirmed_level = 0` y encola `EV_BATTERY_NORMAL`.
-      - `process_event(EV_BATTERY_NORMAL)` ([src/app_state.c](../../src/app_state.c#L425-L476)) fija `battery_level = 0`, `haptics_set_allowed(true)`, llama `notify_current_battery_level()` (envía `0x00` en `...5301` si ya estaba autenticada y suscripta) y activa el auto-advertising si tenía `APP_ID` (**UC-03A**).
-   2. **Régimen estacionario (`t > 60 s`, cada `60000 ms`)**:
+      - `battery_init()` ([src/battery.c](../../src/battery.c#L67-L70)) toma una muestra puntual; si `voltage_mv > 3500`, llama `haptics_set_allowed(true)` para habilitar la vibración de inmediato.
+      - `battery_monitor_start()` lanza `battery_monitor_work` con `K_NO_WAIT`. En `t ≈ 0 s`, `confirmed_level` vale `BATTERY_STATE_UNKNOWN (-1)`, por lo que `battery_classify(voltage_mv) (0) != -1` activa `verifying = true` (`verification_count = 0`, `votes = {0,0,0}`) y agenda `10 s`.
+      - En `t = 10, 20, 30, 40, 50, 60 s`, `was_verifying` es `true`: acumula `6` votos en `votes[BATTERY_STATE_NORMAL]`. En `t ≈ 60 s`, `battery_finish_verification()` confirma `confirmed_level = 0` y encola `EV_BATTERY_NORMAL`.
+      - `process_event(EV_BATTERY_NORMAL)` ([src/app_state.c](../../src/app_state.c)) fija `battery_level = 0`, `haptics_set_allowed(true)`, llama `notify_current_battery_level()` (envía `0x00` en `...5301` si ya estaba autenticada y suscripta) y activa el auto-advertising si tenía `APP_ID` (**UC-03A**).
+   2. **Régimen estacionario (`t > 60 s`, cada `60000 ms`) y consulta bajo demanda (`0x73`)**:
       - En cada tick de `60 s`, `battery_get_voltage_mv()` ([src/battery.c](../../src/battery.c#L74-L107)) ejecuta `adc_read_dt()`, convierte a mV en pin con `adc_raw_to_millivolts_dt()` y deshace el divisor resistivo con redondeo al entero más cercano:
         $$\text{voltage\_mv} = \left\lfloor \frac{\text{adc\_mv} \cdot (120 + 82) + 41}{82} \right\rfloor = \left\lfloor \frac{202 \cdot \text{adc\_mv} + 41}{82} \right\rfloor$$
       - Actualiza atómicamente `last_voltage_mv` y `last_valid = 1`.
-      - Al cumplirse `battery_classify(voltage_mv) == confirmed_level (0)`, entra en el `else` ([src/battery.c](../../src/battery.c#L293-L297)) y se reprograma a `BATTERY_MONITOR_INTERVAL_MS` (`60000 ms`) **sin encolar eventos a la FSM**.
-      - Fuera del `battery_monitor_lock` ([src/battery.c](../../src/battery.c#L301-L303)), invoca `ble_send_battery_measurement(voltage_mv)`.
+      - Al cumplirse `battery_classify(voltage_mv) == confirmed_level (0)`, se reprograma a `BATTERY_MONITOR_INTERVAL_MS` (`60000 ms`) **sin encolar eventos a la FSM** e invoca `ble_send_battery_measurement(voltage_mv)`.
+      - **Lectura bajo demanda (`0x73` en `v2.4.0`)**: si el cliente autenticado escribe `0x73` (`COMMAND_BATTERY_DIAGNOSTIC`) en `RX` (`...5002`), `on_rx_write_handler()` encola `EV_APP_BATTERY_DIAGNOSTIC` y `process_event()` ejecuta inmediatamente `battery_get_voltage_mv(&voltage_mv)` + `ble_send_battery_measurement(voltage_mv)` sin alterar la cadencia ni los votos de `battery_monitor_work` (ni emitir `0x05`).
 
 5. **Transiciones de estado y banderas**:
    - `confirmed_level`: `-1 → 0`; `battery_level`: `-1 → 0`; `verifying`: `false → true (0..60 s) → false`; `haptics_allowed = 1`.
@@ -1206,29 +1193,29 @@ sequenceDiagram
 
 ---
 
-### UC-19 — Transición a batería baja (Nivel 1 `<= 3000 mV`: votación `5/6` en `60 s`, corte háptico y `BATTERY_CHANGE = 1`)
+### UC-19 — Transición a batería baja (Nivel 1 `<= 3500 mV`: votación `5/6` en `60 s`, corte háptico y `BATTERY_CHANGE = 1`)
 
 1. **Precondiciones del sistema**:
    - Sistema operando con `confirmed_level == BATTERY_STATE_NORMAL (0)` y `battery_level == 0`.
-   - **Nota sobre umbrales compilados *(a)/(b)*:** en [include/battery.h](../../include/battery.h#L12-L13) los valores efectivos compilados en `c1128e5` son **`BATTERY_LEVEL_1_MV = 3000`** (comentario adyacente `//3500`) y **`BATTERY_LEVEL_2_MV = 2900`** (comentario adyacente `//3400`).
+   - **Nota sobre umbrales compilados *(a)/(b)*:** en [include/battery.h](../../include/battery.h#L12-L17) los valores efectivos compilados en `v2.4.0` son **`BATTERY_LEVEL_1_MV = 3500`** y **`BATTERY_LEVEL_2_MV = 3400`** (dejando comentados `//3000` y `//2900`).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - Descarga progresiva de la celda (o caída por temperatura fría) que sitúa `VBAT` en el rango `2901 mV <= VBAT <= 3000 mV` de forma sostenida.
+   - Descarga progresiva de la celda (o caída por temperatura fría) que sitúa `VBAT` en el rango `3401 mV <= VBAT <= 3500 mV` de forma sostenida.
 
 3. **Eventos de hardware e interrupciones**:
    - `1` conversión `SAADC` disparadora en el ciclo regular de `60 s` (`t = T0`), seguida de **`6` conversiones `SAADC` a intervalos de `10 s`** (`T0 + 10 s` a `T0 + 60 s`).
-   - Si en `T0 + 60 s` había una vibración activa en curso, corte inmediato de `P0.07 = 0` y suspensión `PM_DEVICE_ACTION_SUSPEND` de `TWIM0` (`i2c0`).
+   - Si en `T0 + 60 s` había una vibración o diagnóstico háptico activo en curso, corte inmediato de `P0.07 = 0` y suspensión `PM_DEVICE_ACTION_SUSPEND` de `TWIM0` (`i2c0`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   1. **Detección inicial (`t = T0`, `sysworkq`)**: `battery_monitor_work_handler()` mide p. ej. `2980 mV`. `battery_classify(2980)` devuelve `BATTERY_STATE_LEVEL_1 (1) != confirmed_level (0)` ([src/battery.c](../../src/battery.c#L284-L291)). Fija `verifying = true`, `verification_count = 0`, limpia `votes = {0, 0, 0}` y reprograma `battery_monitor_work` a `10000 ms`. **Importante**: la lectura de `T0` solo abre la ventana de verificación; **no suma voto**.
-   2. **Ventana de votación (`T0 + 10..60 s`, `sysworkq`)**: durante las 6 ejecuciones siguientes (`was_verifying == true`), incrementa `votes[battery_classify(voltage_mv)]++` y `verification_count++` ([src/battery.c](../../src/battery.c#L248-L253)).
-   3. **Resolución por votos acumulados (`T0 + 60 s`, [src/battery.c](../../src/battery.c#L166-L208))**:
+   1. **Detección inicial (`t = T0`, `sysworkq`)**: `battery_monitor_work_handler()` mide p. ej. `3480 mV`. `battery_classify(3480)` devuelve `BATTERY_STATE_LEVEL_1 (1) != confirmed_level (0)`. Fija `verifying = true`, `verification_count = 0`, limpia `votes = {0, 0, 0}` y reprograma `battery_monitor_work` a `10000 ms`. **Importante**: la lectura de `T0` solo abre la ventana de verificación; **no suma voto**.
+   2. **Ventana de votación (`T0 + 10..60 s`, `sysworkq`)**: durante las 6 ejecuciones siguientes (`was_verifying == true`), incrementa `votes[battery_classify(voltage_mv)]++` y `verification_count++`.
+   3. **Resolución por votos acumulados (`T0 + 60 s`, [src/battery.c](../../src/battery.c))**:
       - `battery_finish_verification()` evalúa primero Nivel 2 (`votes_at_or_below(2) = votes[2]`) y luego Nivel 1 (`votes_at_or_below(1) = votes[1] + votes[2]`).
-      - **Propiedad clave de acumulación hacia abajo** ([src/battery.c](../../src/battery.c#L132-L141)): si durante el minuto hubo 3 lecturas de `2960 mV` (`votes[1] = 3`), 2 lecturas de `2890 mV` (`votes[2] = 2`) y 1 rebote de `3010 mV` (`votes[0] = 1`), Nivel 2 no alcanza mayoría (`2 < 5`), pero Nivel 1 suma **`3 + 2 = 5 >= 5`** (`BATTERY_VERIFY_MIN_VOTES`) y queda confirmado!
+      - **Propiedad clave de acumulación hacia abajo**: si durante el minuto hubo 3 lecturas de `3460 mV` (`votes[1] = 3`), 2 lecturas de `3390 mV` (`votes[2] = 2`) y 1 rebote de `3510 mV` (`votes[0] = 1`), Nivel 2 no alcanza mayoría (`2 < 5`), pero Nivel 1 suma **`3 + 2 = 5 >= 5`** (`BATTERY_VERIFY_MIN_VOTES`) y queda confirmado!
       - Encola `EV_BATTERY_LEVEL_1`, actualiza `confirmed_level = 1`, apaga `verifying = false` y vuelve al intervalo de `60000 ms`.
-   4. **Aplicación de política energética (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L425-L452))**:
+   4. **Aplicación de política energética (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c))**:
       - Fija `battery_level = 1`.
-      - Invoca `haptics_set_allowed(false)` ([src/haptics.c](../../src/haptics.c#L681-L691)): pone `haptics_allowed = 0`, llama `haptics_stop()` (cancela sincrónicamente `haptics_pattern_work` y `haptics_effect_work`, escribe `RTP = 0`, `STANDBY`, `P0.07 = 0` y suspende `i2c0`), **y si había un callback `completion` registrado (`suspend_pattern_finished` o `factory_pattern_finished`), lo invoca inmediatamente** para no dejar bloqueada la submáquina `hold_action`.
+      - Invoca `haptics_set_allowed(false)` ([src/haptics.c](../../src/haptics.c)): pone `haptics_allowed = 0`, cancela cualquier diagnóstico háptico (`A1 04 FF` si aplicaba) y llama `haptics_stop()`, **invocando inmediatamente cualquier callback `completion` registrado** para no bloquear `hold_action`.
       - Llama `notify_current_battery_level()` → `ble_send_battery_change(1)` (`0x01` en `...5301`).
 
 5. **Transiciones de estado y banderas**:
@@ -1249,37 +1236,36 @@ sequenceDiagram
    - `battery_monitor_work` (`60 s` → `6 × 10 s` → `60 s`).
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
-    - **Protección contra colapso por corriente de pico *(b)/(c)*:** el motor vibrador ERM es por amplio margen la carga de mayor pico de corriente del sistema (decenas de mA frente a pocos mA pico de la radio BLE). Deshabilitar la háptica en `<= 3000 mV` evita que un patrón de emergencia de `2000 ms` provoque una caída resistiva $I \cdot R_{\text{int}}$ en la celda envejecida o fría que dispare un *brownout reset* justo antes de lograr transmitir `0x04` por radio. Toda la funcionalidad crítica de seguridad (emergencias, rutinas, reconexión e incluso OTA) permanece 100% operativa en Nivel 1.
+    - **Protección contra colapso por corriente de pico *(b)/(c)*:** el motor vibrador ERM (`RTP = 127` ≈ `2,5 V`) unido a la radio a `+4 dBm` es la carga de mayor pico de corriente del sistema. Deshabilitar la háptica en `<= 3500 mV` evita que un patrón de emergencia de `2000 ms` provoque una caída resistiva $I \cdot R_{\text{int}}$ que dispare un *brownout reset* antes de transmitir `0x04` por radio. Toda la funcionalidad crítica de seguridad (emergencias, rutinas, reconexión e incluso OTA) permanece 100% operativa en Nivel 1.
 
 ---
 
-### UC-20 — Transición a batería crítica (Nivel 2 `<= 2900 mV`: `enter_critical_idle()` y ventana crítica manual de `5 min`)
+### UC-20 — Transición a batería crítica (Nivel 2 `<= 3400 mV`: `enter_critical_idle()` y ventana crítica de `5 min`)
 
 1. **Precondiciones del sistema**:
    - Unidad en Nivel 0 o Nivel 1 (`battery_level` `0` o `1`), sin ventana crítica abierta (`critical_window_open == false`, que sería `true` en los primeros 5 min de una imagen Test OTA).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - **Fase A (Entrada automática a reposo crítico)**: descarga de la celda hasta `VBAT <= 2900 mV` (`BATTERY_LEVEL_2_MV`).
-   - **Fase B (Apertura manual de emergencia/último recurso)**: estando ya en reposo crítico, la usuaria necesita usar el dispositivo (p. ej. para enviar una emergencia o diagnóstico) y ejecuta **doble clic (`EV_BTN_2_PULSE`)**.
+   - **Fase A (Entrada automática a reposo crítico)**: descarga de la celda hasta `VBAT <= 3400 mV` (`BATTERY_LEVEL_2_MV`).
+   - **Fase B (Apertura manual de emergencia/último recurso)**: estando ya en reposo crítico, la usuaria necesita usar el dispositivo y ejecuta **doble clic (`EV_BTN_2_PULSE`)** o directamente **triple clic de emergencia (`EV_BTN_EMERGENCY`)**.
 
 3. **Eventos de hardware e interrupciones**:
    - Fase A: 1 muestra `SAADC` disparadora + 6 muestras `SAADC` cada `10 s` con `votes[2] >= 5` → terminación de enlace BLE (`LL_TERMINATE_IND` con `0x13`) y parada de `RADIO`.
-   - Fase B: `4` flancos `GPIOTE` en `P0.13` → reencendido temporal de `RADIO` por `5 minutos` (`300000 ms`), **sin encender `P0.07` ni `TWIM0`**.
+   - Fase B: flancos `GPIOTE` en `P0.13` → reencendido temporal de `RADIO` por `5 minutos` (`300000 ms`), **sin encender `P0.07` ni `TWIM0`**.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Fase A — Entrada a `critical_idle` (`sysworkq` → `fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L425-L461))**:
+   - **Fase A — Entrada a `critical_idle` (`sysworkq` → `fsm_thread_id`, [src/app_state.c](../../src/app_state.c))**:
      1. `battery_finish_verification()` confirma `votes[2] >= 5` y encola `EV_BATTERY_LEVEL_2`.
      2. `process_event()` fija `battery_level = 2`, ejecuta `haptics_set_allowed(false)` y llama **`notify_current_battery_level()` antes de desconectar**, encolando `0x02` en `BATTERY_CHANGE` (`...5301`) hacia el stack BLE si estaba autenticado y suscripto.
-     3. Comprueba `updating = ota_access_is_update_active()` ([src/app_state.c](../../src/app_state.c#L455)):
-        - Si `!critical_window_open`, invoca `ota_access_disable()` (si `updating == true`, solo marca `close_requested = true` sin abortar el `UPLOAD` en curso!).
-        - Si `!updating && !critical_window_open`, llama `enter_critical_idle()` ([src/app_state.c](../../src/app_state.c#L135-L148)): marca `critical_idle = true`, limpia `HOLD_SUSPEND` si estaba a mitad de gesto, e invoca `enter_unpaired_idle()` ([src/app_state.c](../../src/app_state.c#L122-L133)), que cancela `advertising_restart_work`, `connection_timeout_work` y `critical_window_work`, detiene reintentos de emergencia (`emergency_stop_alerts()`), fija `suspended_idle = true`, `current_state = STATE_UNPAIRED` y llama `ble_disconnect()`.
-        - *(Si había un `UPLOAD` OTA en curso `updating == true`, difiere el apagado hasta recibir `EV_OTA_UPDATE_STOPPED` en [src/app_state.c](../../src/app_state.c#L506-L514) o `EV_BLE_DISCONNECTED` en [src/app_state.c](../../src/app_state.c#L603-L604)).*
-   - **Fase B — Apertura manual de ventana crítica de `5 minutos` (`fsm_thread_id`, [src/app_state.c](../../src/app_state.c#L527-L538))**:
-     4. Con `suspended_idle == true && critical_idle == true && battery_level == 2`, al llegar `EV_BTN_2_PULSE`, llama `start_critical_window()` ([src/app_state.c](../../src/app_state.c#L177-L194)):
+     3. Comprueba `updating = ota_access_is_update_active()`:
+        - Si `!critical_window_open`, invoca `ota_access_disable()`.
+        - Si `!updating && !critical_window_open`, llama `enter_critical_idle()`: marca `critical_idle = true`, limpia `HOLD_SUSPEND` si estaba a mitad de gesto, e invoca `enter_unpaired_idle()` (cancela timers, detiene reintentos de emergencia y rutina, fija `suspended_idle = true`, `current_state = STATE_UNPAIRED` y llama `ble_disconnect()`).
+   - **Fase B — Apertura de ventana crítica de `5 minutos` (`EV_BTN_2_PULSE` o `EV_BTN_EMERGENCY`)**:
+     4. Con `suspended_idle == true && battery_level == 2`, tanto `EV_BTN_2_PULSE` (si `critical_idle == true`) como `EV_BTN_EMERGENCY` (tras persistir primero `EMERGENCY_PENDING_ACK` en `joya/emergency`) llaman `start_critical_window()` ([src/app_state.c](../../src/app_state.c#L196-L214)):
         - Inicia `start_advertising_with_ibeacon(is_app_id_empty())` (`"Joya"` + iBeacon `...6001` si tiene `APP_ID`, o `"Joya Setup"` si no).
-        - Cancela `connection_timeout_work` (para que no corte a los `90 s`), pone `suspended_idle = false`, `current_state = STATE_SETUP_MODE` *(incluso teniendo `APP_ID`, estado desde el cual `EV_BLE_CONNECTED` pasa igualmente a `STATE_WAITING_NOTIFICATION_ENABLE`)*, `critical_window_open = true`, `critical_window_deadline_ms = k_uptime_get() + 300000`, y reprograma `critical_window_work` a `300000 ms` (`5 minutos`).
-     5. Durante esos `5 minutos`: `suspended_idle` es `false` (por lo que se aceptan conexiones, autenticación, **emergencias `3 clics`**, rutinas y OTA, aunque `haptics_allowed` sigue en `0` porque `critical_idle == true`); si el teléfono se desconecta antes de los `5 min`, [src/app_state.c](../../src/app_state.c#L599-L602) pasa a `STATE_BONDED_DISCONNECTED` (con `APP_ID`) y reinicia el advertising automáticamente; y si la usuaria vuelve a pulsar `2 clics` sin conexión dentro de la ventana, [src/app_state.c](../../src/app_state.c#L554-L560) refresca el advertising sin extender el deadline original.
-     6. Al vencer los `5 minutos`, `critical_window_work_handler()` ([src/app_state.c](../../src/app_state.c#L297-L303)) encola `EV_CRITICAL_WINDOW_TIMEOUT` → [src/app_state.c](../../src/app_state.c#L494-L503) verifica `k_uptime_get() >= critical_window_deadline_ms`, cierra `critical_window_open = false` y, si `battery_level == 2 && !ota_access_is_update_active()`, vuelve a ejecutar `enter_critical_idle()`.
+        - Cancela `connection_timeout_work`, pone `suspended_idle = false`, fija `current_state = STATE_BONDED_DISCONNECTED` si `is_in_emergency() && !is_app_id_empty()` (o `STATE_SETUP_MODE` en caso contrario), `critical_window_open = true`, `critical_window_deadline_ms = k_uptime_get() + 300000`, y reprograma `critical_window_work` a `300000 ms` (`5 minutos`).
+     5. Durante esos `5 minutos`: `suspended_idle` es `false` (por lo que se aceptan conexiones, autenticación, emergencias, rutinas y OTA, aunque `haptics_allowed` sigue en `0`); si el teléfono se desconecta antes de los `5 min`, pasa a `STATE_BONDED_DISCONNECTED` (con `APP_ID`) y reinicia el advertising automáticamente.
+     6. Al vencer los `5 minutos`, `critical_window_work_handler()` encola `EV_CRITICAL_WINDOW_TIMEOUT`, cierra `critical_window_open = false` y, si `battery_level == 2 && !ota_access_is_update_active()`, vuelve a ejecutar `enter_critical_idle()`.
 
 5. **Transiciones de estado y banderas**:
    - Fase A: `current_state → STATE_UNPAIRED`, `battery_level = 2`, `critical_idle = true`, `suspended_idle = true`, `critical_window_open = false`.
@@ -1289,7 +1275,7 @@ sequenceDiagram
    - **Cero vibraciones** tanto al caer en Nivel 2 como durante toda la ventana crítica de `5 minutos` (`critical_idle == true` mantiene `haptics_allowed == 0` en [src/app_state.c](../../src/app_state.c#L451)).
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Fase A: intento best-effort de `Notify BATTERY_CHANGE` (`...5301`) = `02` inmediatamente seguido de `bt_conn_disconnect(..., 0x13)`. *(Observación de carrera BLE *(c)*: como `ble_send_battery_change(2)` y `ble_disconnect()` se llaman en el mismo turno de `process_event()` separados por pocas instrucciones C, existe la posibilidad de que `bt_conn_disconnect()` en el Host/Controller aborte la cola TX antes de que el paquete `0x02` salga en el siguiente Connection Event si había `latency = 4`; aun así, la app ya venía observando las 7 lecturas `<= 2900 mV` en `BATTERY_MEASUREMENT`)*.
+   - Fase A: intento best-effort de `Notify BATTERY_CHANGE` (`...5301`) = `02` inmediatamente seguido de `bt_conn_disconnect(..., 0x13)`. *(Observación de carrera BLE *(c)*: como `ble_send_battery_change(2)` y `ble_disconnect()` se llaman en el mismo turno de `process_event()`, existe la posibilidad de que `bt_conn_disconnect()` aborte la cola TX antes de que el paquete `0x02` salga en el siguiente Connection Event; aun así, la app ya venía observando las lecturas `<= 3400 mV` en `BATTERY_MEASUREMENT`)*.
    - Fase B: Advertising normal + sesión GATT completa durante `5 minutos`.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
@@ -1303,7 +1289,7 @@ sequenceDiagram
 
 ---
 
-### UC-21 — Recuperación de batería (histéresis `+50 mV` → `> 2950 mV` / `> 3050 mV`, despertar automático vs manual)
+### UC-21 — Recuperación de batería (histéresis `+50 mV` → `> 3450 mV` / `> 3550 mV`, despertar automático vs manual)
 
 1. **Precondiciones del sistema**:
    - Unidad confirmada previamente en `BATTERY_STATE_LEVEL_2` (`battery_level == 2`, en `critical_idle`) o en `BATTERY_STATE_LEVEL_1` (`battery_level == 1`, háptica deshabilitada).
@@ -1316,26 +1302,26 @@ sequenceDiagram
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    1. **Clasificación con histéresis ascendente (`BATTERY_HYSTERESIS_MV = 50`, [src/battery.c](../../src/battery.c#L110-L130))**:
-      - Si `confirmed_level == 2`: sigue clasificando como Nivel 2 mientras `voltage_mv <= 2950 mV` (`2900 + 50`). Solo si `voltage_mv >= 2951 mV` sale de Nivel 2: entre `2951..3050 mV` vota por Nivel 1 (`confirmed_level >= 1` activa también la histéresis de Nivel 1!), y con **`voltage_mv >= 3051 mV`** (`3000 + 50`) vota directamente por Nivel 0 (`BATTERY_STATE_NORMAL`).
-      - Si `confirmed_level == 1`: exige **`voltage_mv >= 3051 mV`** para votar por Nivel 0.
-   2. **Votación acumulada hacia arriba ([src/battery.c](../../src/battery.c#L143-L152), [src/battery.c](../../src/battery.c#L180-L190))**:
-      - `battery_finish_verification()` evalúa primero Nivel 0 (`votes[0] >= 5`); si no alcanza, estando en Nivel 2 evalúa Nivel 1 mediante `votes_at_or_above(1) = votes[0] + votes[1] >= 5` (una muestra Normal también cuenta a favor de salir de Nivel 2 hacia Nivel 1!). Encola `EV_BATTERY_NORMAL` o `EV_BATTERY_LEVEL_1`.
-   3. **Tres rutas de salida en `process_event()` ([src/app_state.c](../../src/app_state.c#L434-L476) y [src/app_state.c](../../src/app_state.c#L527-L534))**:
+      - Si `confirmed_level == 2`: sigue clasificando como Nivel 2 mientras `voltage_mv <= 3450 mV` (`3400 + 50`). Solo si `voltage_mv >= 3451 mV` sale de Nivel 2: entre `3451..3550 mV` vota por Nivel 1, y con **`voltage_mv >= 3551 mV`** (`3500 + 50`) vota directamente por Nivel 0 (`BATTERY_STATE_NORMAL`).
+      - Si `confirmed_level == 1`: exige **`voltage_mv >= 3551 mV`** para votar por Nivel 0.
+   2. **Votación acumulada hacia arriba ([src/battery.c](../../src/battery.c))**:
+      - `battery_finish_verification()` evalúa primero Nivel 0 (`votes[0] >= 5`); si no alcanza, estando en Nivel 2 evalúa Nivel 1 mediante `votes_at_or_above(1) = votes[0] + votes[1] >= 5`. Encola `EV_BATTERY_NORMAL` o `EV_BATTERY_LEVEL_1`.
+   3. **Rutas de salida en `process_event()` ([src/app_state.c](../../src/app_state.c))**:
       - **Ruta 21A — Estaba activa (no suspendida, p. ej. conectada en Nivel 1 o dentro de una `critical_window_open`)**:
-        - Si `critical_window_open` estaba activa en una imagen confirmada sin conexión, la cancela y restaura `connection_timeout_work` (`90 s`, [src/app_state.c](../../src/app_state.c#L435-L443)).
-        - Como `!suspended_idle`, limpia `critical_idle = false`, actualiza `haptics_set_allowed(battery_level == 0)` (rehabilita el motor ERM al llegar a Nivel 0) y notifica `0x00` en `BATTERY_CHANGE` (`...5301`).
-      - **Ruta 21B — Cayó a Nivel 2 en el primer chequeo de arranque y nunca llegó a publicitar (`boot_reconnect_pending == true`)**:
-        - Entra en el `else if (boot_reconnect_pending && !ble_has_connection() && ...)` ([src/app_state.c](../../src/app_state.c#L462-L475)): **despierta de forma totalmente automática**, limpiando `suspended_idle = false`, `critical_idle = false`, fijando `haptics_set_allowed(battery_level == 0)`, pasando a `STATE_BONDED_DISCONNECTED` e iniciando `start_advertising_with_ibeacon(false)`!
-      - **Ruta 21C — Entró en `critical_idle` durante la operación normal (`boot_reconnect_pending == false`, `suspended_idle == true`, `critical_idle == true`)**:
-        - Al llegar `EV_BATTERY_NORMAL` (o `EV_BATTERY_LEVEL_1`), actualiza `battery_level = 0` (o `1`), pero como `suspended_idle` es `true`, **no limpia `critical_idle` ni `suspended_idle`** ([src/app_state.c](../../src/app_state.c#L444-L446)): permanece con la radio apagada hasta que la usuaria haga **doble clic (`EV_BTN_2_PULSE`)**. En ese doble clic, [src/app_state.c](../../src/app_state.c#L527-L534) ve `battery_level == 0 || battery_level == 1`, invoca `start_setup_from_idle()`, limpia `critical_idle = false` y llama `haptics_set_allowed(battery_level == 0)` *(nótese un detalle sutil de orden en líneas `529-532`: `start_setup_from_idle()` llama `haptics_play(SETUP_MODE)` en la línea `171` **antes** de que la línea `532` ejecute `haptics_set_allowed(true)`, por lo que ese primer doble clic de despertar desde `critical_idle` recuperado inicia el advertising pero no vibra; a partir de ese milisegundo la háptica ya queda habilitada para la conexión y demás gestos)*.
+        - Si `critical_window_open` estaba activa en una imagen confirmada sin conexión, la cancela y restaura `connection_timeout_work` (`90 s`).
+        - Como `!suspended_idle`, limpia `critical_idle = false`, actualiza `haptics_set_allowed(battery_level == 0)` y notifica `0x00` (o `0x01`) en `BATTERY_CHANGE` (`...5301`).
+      - **Ruta 21B — Despertar automático por `boot_reconnect_pending` o por emergencia activa (`critical_idle && is_in_emergency()`)**:
+        - En `v2.4.0` ([src/app_state.c](../../src/app_state.c#L517-L534)), si `boot_reconnect_pending == true` **o si había entrado en `critical_idle` mientras `is_in_emergency() == true`**, **despierta de forma totalmente automática**, limpiando `suspended_idle = false`, `critical_idle = false`, fijando `haptics_set_allowed(battery_level == 0)`, pasando a `STATE_BONDED_DISCONNECTED` e iniciando `start_advertising_with_ibeacon(false)`!
+      - **Ruta 21C — Entró en `critical_idle` durante operación normal sin emergencia (`boot_reconnect_pending == false`, `!is_in_emergency()`)**:
+        - Permanece con la radio apagada hasta que la usuaria haga **doble clic (`EV_BTN_2_PULSE`)** (o `3+ clics` de emergencia), momento en que invoca `start_setup_from_idle()`, limpia `critical_idle = false` y llama `haptics_set_allowed(battery_level == 0)`.
 
 5. **Transiciones de estado y banderas**:
-   - `confirmed_level` / `battery_level`: `2 → 1` (`> 2950 mV`) o `2/1 → 0` (`> 3050 mV`).
+   - `confirmed_level` / `battery_level`: `2 → 1` (`> 3450 mV`) o `2/1 → 0` (`> 3550 mV`).
    - En Ruta 21B: `STATE_UNPAIRED (suspended_idle=true, critical_idle=true) → STATE_BONDED_DISCONNECTED (ambos false)`.
    - En Ruta 21C: permanece en `STATE_UNPAIRED` hasta `EV_BTN_2_PULSE` → `STATE_SETUP_MODE (ambos false)`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Rehabilitación de `haptics_allowed = 1` al alcanzar Nivel 0 (`> 3050 mV`) fuera de `critical_idle`.
+   - Rehabilitación de `haptics_allowed = 1` al alcanzar Nivel 0 (`> 3550 mV`) fuera de `critical_idle`.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Si estaba conectada (Ruta 21A): `Notify BATTERY_CHANGE` (`...5301`) = `00` (o `01`) + lecturas mV en `BATTERY_MEASUREMENT` (`...5302`).
@@ -1346,7 +1332,7 @@ sequenceDiagram
 
 9. **Temporizadores y *work items* involucrados**:
    - `battery_monitor_work` (`60 s` + `6 × 10 s`).
-   - **Código residual no utilizado *(d)*:** en [src/battery.c](../../src/battery.c#L357-L385) existen las funciones públicas `battery_request_recheck()` y `battery_get_recheck_level()` diseñadas para lanzar un muestreo rápido de 6 muestras a `1000 ms` (`BATTERY_RECHECK_INTERVAL_MS`) y encolar `EV_BATTERY_RECHECK_DONE`. Sin embargo, en `c1128e5` **ningún archivo invoca `battery_request_recheck()`** y `process_event()` ignora `EV_BATTERY_RECHECK_DONE` con un `return` vacío ([src/app_state.c](../../src/app_state.c#L479-L481)), habiéndose optado en su lugar por usar directamente `battery_level` ya actualizado en segundo plano por el monitor periódico.
+   - **Código residual no utilizado *(d)*:** en [src/battery.c](../../src/battery.c) existen las funciones públicas `battery_request_recheck()` y `battery_get_recheck_level()` diseñadas para lanzar un muestreo rápido de 6 muestras a `1000 ms` (`BATTERY_RECHECK_INTERVAL_MS`) y encolar `EV_BATTERY_RECHECK_DONE`. Sin embargo, en `v2.4.0` **ningún archivo invoca `battery_request_recheck()`** y `process_event()` ignora `EV_BATTERY_RECHECK_DONE` con un `return` vacío.
 
 10. **Estado final, consecuencias de ingeniería e impacto ante interrupción**:
     - La banda muerta de `+50 mV` combinada con la exigencia de `5/6` muestras a lo largo de `60 s` elimina por completo el *chattering* (oscilación encender/apagar radio) cuando la batería relaja su tensión interna unos milivoltios tras desconectar la carga BLE *(b)/(c)*.
@@ -1385,13 +1371,13 @@ sequenceDiagram
    - `current_state`: cualquiera → `STATE_UNPAIRED`; `suspended_idle`: `false → true`; `critical_idle`: permanece `false`.
 
 6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_SUSPEND` = `[200 ms @ 100, 100 ms @ 0, 700 ms @ 100, 100 ms @ 0, 200 ms @ 100, 100 ms @ 0]` (**`1400 ms` totales**, cadencia corto–largo–corto, [src/haptics.c](../../src/haptics.c#L121-L128)). Además, mientras corre un patrón con `pattern_completion != NULL`, llamadas normales `haptics_play(..., NULL)` o `haptics_play_effect()` devuelven `-EBUSY` / se bloquean ([src/haptics.c](../../src/haptics.c#L589), [src/haptics.c](../../src/haptics.c#L628-L630)), impidiendo que otro evento cancele el callback de finalización!
+   - `HAPTICS_PATTERN_SUSPEND` = `[200 ms @ 127, 100 ms @ 0, 700 ms @ 127, 100 ms @ 0, 200 ms @ 127, 100 ms @ 0]` (**`1400 ms` totales**, cadencia corto–largo–corto, [src/haptics.c](../../src/haptics.c)). Además, mientras corre un patrón con `pattern_completion != NULL`, llamadas normales `haptics_play(..., NULL)` o `haptics_play_effect()` devuelven `-EBUSY` / se bloquean, impidiendo que otro evento cancele el callback de finalización!
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Si estaba conectada, transcurridos los `1400 ms` del patrón háptico se envía `LL_TERMINATE_IND` (`BT_HCI_ERR_REMOTE_USER_TERM_CONN = 0x13`) y **no** se reinicia el advertising al llegar el posterior `EV_BLE_DISCONNECTED` porque la barrera `if (suspended_idle && ...)` ([src/app_state.c](../../src/app_state.c#L562-L567)) descarta `EV_BLE_DISCONNECTED`.
+   - Si estaba conectada, transcurridos los `1400 ms` del patrón háptico se envía `LL_TERMINATE_IND` (`BT_HCI_ERR_REMOTE_USER_TERM_CONN = 0x13`) y **no** se reinicia el advertising al llegar el posterior `EV_BLE_DISCONNECTED` porque la barrera `if (suspended_idle && ...)` ([src/app_state.c](../../src/app_state.c#L644-L650)) descarta `EV_BLE_DISCONNECTED`.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - **Cero escrituras ni borrados en NVS**: `joya/app_id`, `joya/name`, `joya/emergency` y `joya/routine` se conservan intactos. *(Sin embargo, `suspended_idle` vive solo en RAM: si se extrae y recoloca la batería, el equipo arrancará normalmente según **UC-03A**)*.
+   - **Cero escrituras ni borrados en NVS**: `joya/app_id`, `joya/name`, `joya/emergency` y `joya/routine_event` se conservan intactos. *(Sin embargo, `suspended_idle` vive solo en RAM: si se extrae y recoloca la batería, el equipo arrancará normalmente según **UC-03A**)*.
 
 9. **Temporizadores y *work items* involucrados**:
    - Cancelación de todos los timers BLE/emergencia; continúan activos únicamente `guard_work` (`10 s` / `WDT0`), `battery_monitor_work` (`60 s`) y la calibración del RC LFCLK (`4 s`).
@@ -1401,13 +1387,13 @@ sequenceDiagram
 
 ---
 
-### UC-23 — Reactivación desde suspensión lógica (doble clic `EV_BTN_2_PULSE`)
+### UC-23 — Reactivación desde suspensión lógica (`EV_BTN_2_PULSE` o emergencia `EV_BTN_EMERGENCY`)
 
 1. **Precondiciones del sistema**:
    - Unidad en suspensión lógica manual tras **UC-22**: `current_state == STATE_UNPAIRED`, `suspended_idle == true`, `critical_idle == false`, `battery_level` en `0` o `1`.
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - La usuaria realiza un **doble clic corto (`EV_BTN_2_PULSE`)** sobre el botón `P0.13`. *(Cualquier clic simple `1 clic`, pulsación media `0,5..5 s`, nueva suspensión `5..15 s` o triple clic `3 clics` es bloqueado por la barrera de [src/app_state.c](../../src/app_state.c#L562-L567)).*
+   - La usuaria realiza un **doble clic (`EV_BTN_2_PULSE`)** para reanudar el uso cotidiano (o **`3+ clics` (`EV_BTN_EMERGENCY`)** si necesita disparar directamente una emergencia, véase **UC-09A**). *(Únicamente el clic simple de rutina `1 clic` y una nueva suspensión `5..15 s` son bloqueados por la barrera de [src/app_state.c](../../src/app_state.c#L644-L650)).*
 
 3. **Eventos de hardware e interrupciones**:
    - `4` flancos `GPIOTE` en `P0.13` → activación de `P0.07`/`TWIM0` (`800 ms` si `battery_level == 0`) y encendido de `RADIO` BLE (`2,4 GHz`).
@@ -1415,16 +1401,16 @@ sequenceDiagram
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    1. `click_window_work_handler()` encola `EV_BTN_2_PULSE` `900 ms` después del segundo clic.
    2. En `process_event()`:
-      - Supera [src/app_state.c](../../src/app_state.c#L516-L560) (no hay conexión, `suspended_idle` es `true`, pero `critical_idle` es `false` —salvo que mientras estuvo suspendida la batería hubiese caído a Nivel 2, en cuyo caso `EV_BATTERY_LEVEL_2` fue filtrado por `suspended_idle` en `L562`? **¡No! Verificación exacta del pipeline**: los eventos de batería `L425-L477` están **ANTES** de la barrera `suspended_idle` de `L562`! Por tanto, si la batería cayó a Nivel 2 mientras estaba en suspensión manual, `L427` actualizó `battery_level = 2` y `L460` vio `if (!suspended_idle)` en `enter_critical_idle()` dejando `critical_idle = true` en `L137`! Así, si la batería cayó a Nivel 2 durante la suspensión manual, al hacer `2 clics` entra limpiamente en `L527` (`suspended_idle && critical_idle`) y abre `start_critical_window()` de 5 min!).
-      - Con batería sana (`critical_idle == false`), pasa la barrera `L562`, llega a `switch (current_state)` → `case STATE_UNPAIRED:` ([src/app_state.c](../../src/app_state.c#L887-L892)) e invoca `start_setup_from_idle()` ([src/app_state.c](../../src/app_state.c#L165-L175)):
+      - Si durante la suspensión la batería hubiera caído a Nivel 2 (`critical_idle == true`), entra limpiamente en `suspended_idle && critical_idle` y abre `start_critical_window()` de 5 min!
+      - Con batería sana (`critical_idle == false`), pasa la barrera, llega a `switch (current_state)` → `case STATE_UNPAIRED:` e invoca `start_setup_from_idle()`:
         - Llama `start_advertising_with_ibeacon(is_app_id_empty())` (`"Joya"` + iBeacon `...6001` si tiene `APP_ID`; `"Joya Setup"` sin iBeacon si no tiene `APP_ID`).
-        - Limpia **`suspended_idle = false`**, fija **`current_state = STATE_SETUP_MODE`**, vibra `HAPTICS_PATTERN_SETUP_MODE` (`700 ms` ON) y programa `connection_timeout_work` a `90000 ms`.
+        - Limpia **`suspended_idle = false`**, fija **`current_state = STATE_SETUP_MODE`**, vibra `HAPTICS_PATTERN_SETUP_MODE` (`700 ms @ 127`) y programa `connection_timeout_work` a `90000 ms`.
 
 5. **Transiciones de estado y banderas**:
    - `suspended_idle`: `true → false`; `current_state`: `STATE_UNPAIRED → STATE_SETUP_MODE`.
 
 6. **Acciones locales y patrones hápticos**:
-   - `HAPTICS_PATTERN_SETUP_MODE` (`700 ms @ 100, 100 ms @ 0`), si `battery_level == 0`.
+   - `HAPTICS_PATTERN_SETUP_MODE` (`700 ms @ 127, 100 ms @ 0`), si `battery_level == 0`.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Con `APP_ID`: advertising conectable `"Joya"` / `"Joya de <sufijo>"` (`100..150 ms`) + iBeacon `...6001` (`1,0..1,2 s`). Si la app conecta dentro de los `90 s`, autentica (**UC-04**) y despacha cualquier emergencia (`EMERGENCY_PENDING_ACK`) o rutina que hubiese quedado guardada en NVS desde antes de suspenderse.
@@ -1461,14 +1447,14 @@ sequenceDiagram
     WQ->>FSM: t = 15,95 s -> EV_HAPTICS_FACTORY_DONE (hold_pattern_done = true)
     USR->>WQ: Suelta P0.13 (p. ej. t = 16,2 s) -> debounce_work -> EV_BTN_FACTORY_RESET
     WQ->>FSM: EV_BTN_FACTORY_RESET (hold_released = true)
-    FSM->>NVS: reboot_pending=true, ble_disconnect(), storage_factory_reset() (borra 4 claves)
+    FSM->>NVS: reboot_pending=true, ble_disconnect(), storage_factory_reset() (borra 5 claves)
     FSM->>SOC: sys_reboot(SYS_REBOOT_COLD) -> Arranca limpio como UC-01
 
     Note over WQ,APP: UC-25: Reinicio involuntario por WDT0 (~40-50 s) y restauración a los ~60 s
     FSM--xFSM: Bloqueo hipotético > 15 s en process_event() o cola atascada
     WQ->>SOC: guard_work detecta healthy == false -> deja de llamar wdt_feed()
     SOC->>SOC: WDT0 expira (30 s) -> Reset HW -> MCUboot alimenta WDT0 y salta a main()
-    SOC->>NVS: storage_init() restaura joya/app_id, joya/emergency, joya/routine, joya/name
+    SOC->>NVS: storage_init() restaura joya/app_id, joya/emergency, joya/routine_event, joya/name
     WQ->>FSM: t ≈ 60 s post-reboot -> EV_BATTERY_NORMAL -> STATE_BONDED_DISCONNECTED + Adv + iBeacon
     APP->>FSM: Reconecta y autentica -> send_pending_after_auth() reanuda emergencia/rutina!
 
@@ -1503,22 +1489,22 @@ sequenceDiagram
       - Al levantar el dedo llega `EV_BTN_FACTORY_RESET` desde `debounce_work_handler()` ([src/button.c](../../src/button.c#L106-L114)) (`hold_released = true`). *(Defensa extra en líneas `109-111`: si por latencia del scheduler la usuaria soltó en `15005 ms` antes de correr `factory_hold_work_handler`, `debounce_work_handler` envía en secuencia ambos eventos `EV_BTN_FACTORY_THRESHOLD` y `EV_BTN_FACTORY_RESET`!).*
       - Tanto si la usuaria suelta a los `15,2 s` (antes de que acabe el patrón de `900 ms`) como si suelta a los `18 s` (después de acabar el patrón), **exactamente cuando ambos booleanos son `true`** se invoca `factory_reset_and_reboot()` ([src/app_state.c](../../src/app_state.c#L101-L120)).
    4. **Ejecución de `factory_reset_and_reboot()`**:
-      - Activa el cerrojo terminal `reboot_pending = true` ([src/app_state.c](../../src/app_state.c#L103), descartando cualquier evento posterior en la línea `382`).
-      - Cancela `advertising_restart_work`, pone `current_state = STATE_UNPAIRED`, llama `ble_disconnect()` y `emergency_stop_alerts()`.
-      - Ejecuta `storage_factory_reset()` ([src/flash_memory.c](../../src/flash_memory.c#L357-L398)): borra primero todas las variables en SRAM (`joya_app_id`, `joya_emergency_phase`, `joya_pending_routine`, `pending_routine_owner`, `joya_name = "Joya"`) y ejecuta `settings_delete()` en orden deliberado: **1.º `"joya/routine"`, 2.º `"joya/app_id"`, 3.º `"joya/emergency"`, 4.º `"joya/name"`**.
+      - Activa el cerrojo terminal `reboot_pending = true` ([src/app_state.c](../../src/app_state.c), descartando cualquier evento posterior).
+      - Cancela `advertising_restart_work` y `auth_delivery_retry_work`, limpia `routine_delivery_clear(&routine)`, pone `current_state = STATE_UNPAIRED`, llama `ble_disconnect()` y `emergency_stop_alerts()`.
+      - Ejecuta `storage_factory_reset()` ([src/flash_memory.c](../../src/flash_memory.c)): borra primero todas las variables en SRAM (`joya_app_id`, `joya_emergency_phase`, `joya_pending_routine_event`, `pending_routine_owner`, `joya_name = "Joya"`) y ejecuta **`5` llamadas `settings_delete()`** en orden: **1.º `"joya/routine"` (legacy), 2.º `"joya/routine_event"`, 3.º `"joya/app_id"`, 4.º `"joya/emergency"`, 5.º `"joya/name"`**.
       - Si retorna `0`: sincroniza `sync_ibeacon_mode()` (`BLE_IBEACON_OFF`) e invoca `sys_reboot(SYS_REBOOT_COLD)`.
 
 5. **Transiciones de estado y banderas**:
    - `hold_action`: `HOLD_NONE → HOLD_FACTORY_RESET → HOLD_NONE`; `reboot_pending`: `false → true` → reinicio completo del SoC hacia **UC-01**.
 
 6. **Acciones locales y patrones hápticos**:
-   - A los `15 s` (con el botón aún presionado): `HAPTICS_PATTERN_FACTORY_RESET` = `3 × [200 ms @ 100, 100 ms @ 0]` (`900 ms` totales, [src/haptics.c](../../src/haptics.c#L112-L119)).
+   - A los `15 s` (con el botón aún presionado): `HAPTICS_PATTERN_FACTORY_RESET` = `3 × [200 ms @ 127, 100 ms @ 0]` (`900 ms` totales, [src/haptics.c](../../src/haptics.c)).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Si había enlace activo, `ble_disconnect()` inicia desconexión (`0x13`) milisegundos antes de `sys_reboot(SYS_REBOOT_COLD)`. *(La app móvil perderá la conexión y, si intenta reconectar luego, ya no verá `"Joya"` ni su `APP_ID` será aceptado)*.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `4` operaciones `settings_delete()` en `storage_partition`. *(Nota sobre Zephyr NVS: `settings_delete()` en NVS escribe una entrada ATE de longitud `0` que invalida lógicamente la clave; los bytes antiguos solo desaparecen físicamente cuando NVS compacta/borra el sector de `4 KiB` durante garbage collection, analizado en [15_flash_persistence.md](15_flash_persistence.md) y [17_security_privacy.md](17_security_privacy.md)).*
+   - `5` operaciones `settings_delete()` en `storage_partition`. *(Nota sobre Zephyr NVS: `settings_delete()` en NVS escribe una entrada ATE de longitud `0` que invalida lógicamente la clave; los bytes antiguos solo desaparecen físicamente cuando NVS compacta/borra el sector de `4 KiB` durante garbage collection, analizado en [15_flash_persistence.md](15_flash_persistence.md) y [17_security_privacy.md](17_security_privacy.md)).*
 
 9. **Temporizadores y *work items* involucrados**:
    - `debounce_work` (`50 ms`), `factory_hold_work` (`15000 ms`), `haptics_pattern_work` (`900 ms`).
@@ -1531,7 +1517,7 @@ sequenceDiagram
 ### UC-25 — Reinicio involuntario (`k_sys_fatal_error_handler`, `bt_ctlr_assert_handle`, expiración de `WDT0` o corte de batería)
 
 1. **Precondiciones del sistema**:
-   - Unidad en operación normal con estado persistido en NVS (p. ej. `joya/app_id` registrado, más opcionalmente `joya/emergency = 1` o `2`, o `joya/routine = 0x02`/`0x03`, y `joya/name = "Joya de Ana"`).
+   - Unidad en operación normal con estado persistido en NVS (p. ej. `joya/app_id` registrado, más opcionalmente `joya/emergency = 1` o `2`, o `joya/routine_event = [0xA2, app_id]`, y `joya/name = "Joya de Ana"`).
 
 2. **Acciones de la usuaria / estímulo externo**:
    - Ocurrencia de una falla grave de software/hardware en cualquiera de sus cuatro vectores:
@@ -1556,7 +1542,7 @@ sequenceDiagram
    2. **Tránsito por `MCUboot` y `wdt_guard_init()`**:
       - Tras `NVIC_SystemReset()` (25A/25B), `WDT0` sigue activo en hardware; `MCUboot` tiene `CONFIG_BOOT_WATCHDOG_FEED=y` y `CONFIG_BOOT_WATCHDOG_FEED_NRFX_WDT=y`, por lo que alimenta `RR[0]` mientras valida `RSA-2048` de `slot0_partition`. Al entrar en `main()`, `wdt_guard_init()` ([src/wdt_guard.c](../../src/wdt_guard.c#L92-L103)) comprueba `wdt_registers_match()` (`CRV == 983040`, `RREN == 1`, `CONFIG == 0x01`), reinstala limpiamente el canal y continúa.
    3. **Restauración desde NVS y reanudación diferida a los `~60 s`**:
-      - `storage_init()` ([src/flash_memory.c](../../src/flash_memory.c#L221-L246)) ejecuta `settings_load()` y reconstruye en RAM `joya_app_id`, `joya_emergency_phase` (`0`, `1` o `2`), `joya_pending_routine` (`0`, `2` o `3`) y `joya_name` (descartando `joya_pending_routine` si `joya_emergency_phase != 0`).
+      - `storage_init()` ([src/flash_memory.c](../../src/flash_memory.c)) ejecuta `settings_load()` y reconstruye en RAM `joya_app_id`, `joya_emergency_phase` (`0`, `1` o `2`), `joya_pending_routine_event` (`false` o `true`, validando `owner == joya_app_id`) y `joya_name` (descartando `joya_pending_routine_event` si `joya_emergency_phase != 0`, e ignorando cualquier registro legacy `"joya/routine"`).
       - Durante **`t = 0..60 s`**, la unidad permanece en `STATE_UNPAIRED` sin radio mientras el monitor `SAADC` reúne las 6 muestras de verificación (**UC-03A**), salvo que la usuaria pulse `2 clics` o `3 clics` antes.
       - En **`t ≈ 60 s`**, llega `EV_BATTERY_NORMAL` (o `EV_BATTERY_LEVEL_1`): `boot_reconnect_pending == true` pasa la FSM a `STATE_BONDED_DISCONNECTED` e inicia `start_advertising_with_ibeacon(false)` (`"Joya de Ana"` + iBeacon `...6001`).
       - Cuando el teléfono reconecta y autentica (**UC-04**), `send_pending_after_auth()` restaura transparentemente el flujo previo al fallo!
@@ -1567,19 +1553,19 @@ sequenceDiagram
    |---|---|---|
    | `joya/app_id` (`16 B`) y `joya/name` | **Sí (NVS)** | Activa auto-advertising `"Joya"` / `"Joya de <sufijo>"` + iBeacon `...6001` en `t ≈ 60 s`. |
    | Emergencia en `EMERGENCY_PENDING_ACK (1)` | **Sí (NVS)** | Al reconectar y autenticar, `send_pending_after_auth()` **reenvía automáticamente `0x04`** y reinicia el backoff `1→2→5→10→30 s`. *(Nota: durante los primeros `60 s` antes de `EV_BATTERY_NORMAL`, el advertising aún no arrancó salvo intervención manual).* |
-   | Emergencia en `EMERGENCY_ACKED (2)` | **Sí (NVS)** | Al reconectar **no** reenvía `0x04`, pero mantiene `is_in_emergency() == true` (`0x43` habilitado, rutinas bloqueadas) hasta recibir `0x42` (`STOP`). |
-   | Rutina desconectada (`0x02` o `0x03`) | **Sí (NVS)** | Si `joya/emergency == 0`, al reconectar y autenticar envía automáticamente `0x02`/`0x03` y escribe tombstone `0`. |
+   | Emergencia en `EMERGENCY_ACKED (2)` | **Sí (NVS)** | Al reconectar **no** reenvía `0x04`, pero mantiene `is_in_emergency() == true` (`0x43`/`0x45` habilitados, rutinas locales bloqueadas) hasta recibir `0x42` (`STOP`). |
+   | Evento de rutina pendiente (`joya/routine_event`) | **Sí (NVS)** | Si `joya/emergency == 0`, al reconectar y autenticar envía automáticamente `0x02` cada `5 s` hasta recibir `0x46`, escribiendo entonces tombstone `0`. |
    | Suspensión manual (`suspended_idle == true`) | **No (solo RAM)** | Despierta como arranque normal y a los `~60 s` vuelve a iniciar advertising si tenía `APP_ID`. |
    | Sesión SMP OTA abierta / `UPLOAD` parcial | **SMP cerrado (RAM)** | SMP arranca desregistrado (`ota_access_init()`); requiere reconectar + auth + `0x70`. |
 
 6. **Acciones locales y patrones hápticos**:
-   - Sin vibración al reiniciar ni al activar auto-advertising a los `60 s`; vibra `HAPTICS_PATTERN_ACK_CONNECTION` al reconectar y autenticar con el teléfono.
+   - Sin vibración al reiniciar, al activar auto-advertising a los `60 s` ni al re-autenticar (solo vibra `HAPTICS_PATTERN_EMERGENCY` si había `EMERGENCY_PENDING_ACK`).
 
 7. **Tramas BLE e interacción con la app móvil**:
-   - Caída abrupta del enlace anterior por *Supervision Timeout* (`6,0 s` en el móvil) → silencio RF durante `~60 s` → advertising `"Joya"` + iBeacon `...6001` → reconexión, autenticación, `A0 1F` y entrega de emergencia/rutina pendiente.
+   - Caída abrupta del enlace anterior por *Supervision Timeout* (`12,0 s` preferido) → silencio RF durante `~60 s` → advertising `"Joya"` + iBeacon `...6001` → reconexión, autenticación, `A0 1F` y entrega de emergencia/rutina pendiente.
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `settings_load()` en `storage_init()` (y limpieza de `joya/routine` tras entrega o si coexistía con emergencia).
+   - `settings_load()` en `storage_init()` (y limpieza de `joya/routine_event` tras recibir `0x46` o si coexistía con emergencia).
 
 9. **Temporizadores y *work items* involucrados**:
    - `guard_work` (`10 s`), `WDT0` (`30 s`), `battery_monitor_work` (`0 s` + `6 × 10 s`).
@@ -1710,25 +1696,25 @@ sequenceDiagram
       - En `main()` ([src/main.c](../../src/main.c#L13), [src/main.c](../../src/main.c#L22-L40)), `ota_test_boot = !boot_is_img_confirmed()` es **`true`**:
         1. `test_image_guard_init()` ([src/test_image_guard.c](../../src/test_image_guard.c#L42-L44)) registra el observador `MGMT_EVT_OP_IMG_MGMT_DFU_CONFIRMED`.
         2. Exige retorno `0` en `button_init()`, `ble_driver_init()` y `app_start_test_setup()` (de lo contrario ejecuta `sys_reboot(SYS_REBOOT_COLD)` inmediato).
-        3. `app_start_test_setup()` ([src/app_state.c](../../src/app_state.c#L324-L332), [src/app_state.c](../../src/app_state.c#L402-L423)) encola `EV_BOOT_TEST_SETUP_REQUEST` y toma `test_setup_sem` (timeout `10 s`): la FSM inicia **de inmediato** advertising con `is_new_connection = true` (nombre **`"Joya Setup"`** + iBeacon `...6001` si hay `APP_ID`), pasa a `STATE_SETUP_MODE` y abre `critical_window_open = true` por **`5 minutos`** (evitando tanto el corte de `90 s` como un apagado por batería Nivel 2).
+        3. `app_start_test_setup()` ([src/app_state.c](../../src/app_state.c)) encola `EV_BOOT_TEST_SETUP_REQUEST` y toma `test_setup_sem` (timeout `10 s`): en `v2.4.0`, si `recovering_emergency = is_in_emergency() && !is_app_id_empty()` es verdadero, anuncia el nombre persistido + iBeacon `...6001` en `STATE_BONDED_DISCONNECTED`; en caso contrario inicia advertising con `is_new_connection = true` (nombre **`"Joya Setup"`** + iBeacon `...6001` si hay `APP_ID`) en `STATE_SETUP_MODE`, abriendo siempre `critical_window_open = true` por **`5 minutos`**.
         4. `test_image_guard_start()` ([src/test_image_guard.c](../../src/test_image_guard.c#L46-L61)) marca `test_image_active = 1` y agenda `confirmation_deadline_work` a **`5 minutos`** (`K_MINUTES(5)`).
    5. **Reconexión, segunda autenticación y `CONFIRM` definitivo**:
-      - Como en el nuevo arranque `ota_access_init()` volvió a cerrar SMP y la sesión BLE previa murió en el reset, el cliente **debe**: (a) reconectar a `"Joya Setup"` (misma MAC BLE), (b) suscribir `CCC` de `TX` y autenticar nuevamente con el mismo `APP_ID` conservado en `storage_partition` (**UC-04**), (c) volver a enviar `0x70` (`COMMAND_OTA_ENABLE`), (d) descubrir SMP y suscribir su `CCC`, y (e) enviar `STATE Write` (`op = 2, group = 1, id = 0`, CBOR `{"hash": <hash_slot0>, "confirm": true}`).
+      - Como en el nuevo arranque `ota_access_init()` volvió a cerrar SMP y la sesión BLE previa murió en el reset, el cliente **debe**: (a) reconectar a `"Joya Setup"` (o al nombre persistido si había emergencia, misma MAC BLE), (b) suscribir `CCC` de `TX` y autenticar nuevamente con el mismo `APP_ID` conservado en `storage_partition` (**UC-04**), (c) volver a enviar `0x70` (`COMMAND_OTA_ENABLE`), (d) descubrir SMP y suscribir su `CCC`, y (e) enviar `STATE Write` (`op = 2, group = 1, id = 0`, CBOR `{"hash": <hash_slot0>, "confirm": true}`).
       - `MCUmgr` graba `image_ok = 0x01` en el trailer de `slot0_partition` y emite `MGMT_EVT_OP_IMG_MGMT_DFU_CONFIRMED` → `image_confirmed_handler()` ([src/test_image_guard.c](../../src/test_image_guard.c#L22-L35)) comprueba `boot_is_img_confirmed() == true`, limpia `test_image_active = 0` y **cancela `confirmation_deadline_work`**. *(Si se desea cerrar SMP antes de los `2 min` de inactividad, la app envía `0x71` `COMMAND_OTA_DISABLE`).*
 
 5. **Transiciones de estado y banderas**:
    - Sesión 1: `STATE_AUTHENTICATED` (`service_enabled: false → true`, `uploading: false → true → false`, `upload_complete: false → true`) → Reboot.
-   - Sesión 2 (Test): `STATE_UNPAIRED → STATE_SETUP_MODE (critical_window_open=true, test_image_active=1)` → `STATE_WAITING_NOTIFICATION_ENABLE → STATE_SETUP_WAITING_IDENTIFIER → STATE_AUTHENTICATED` → tras `CONFIRM`: `boot_is_img_confirmed() == true`, `test_image_active = 0`.
+   - Sesión 2 (Test): `STATE_UNPAIRED → STATE_SETUP_MODE / STATE_BONDED_DISCONNECTED (critical_window_open=true, test_image_active=1)` → `STATE_WAITING_NOTIFICATION_ENABLE → STATE_SETUP_WAITING_IDENTIFIER → STATE_AUTHENTICATED` → tras `CONFIRM`: `boot_is_img_confirmed() == true`, `test_image_active = 0`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Al iniciar `EV_BOOT_TEST_SETUP_REQUEST` en arranque Test **no** vibra (`haptics_init()` ni siquiera se ha ejecutado aún en [src/main.c](../../src/main.c#L35-L61)!); sí vibra `HAPTICS_PATTERN_ACK_CONNECTION` al re-autenticar en la Sesión 2 (si `battery_level == 0` / lectura inicial `> 3000 mV`).
+   - Al iniciar `EV_BOOT_TEST_SETUP_REQUEST` en arranque Test **no** vibra (`haptics_init()` ni siquiera se ha ejecutado aún en [src/main.c](../../src/main.c#L35-L61)!), ni tampoco vibra al re-autenticar una unidad que ya tenía `APP_ID` (salvo que estuviera en `EMERGENCY_PENDING_ACK`).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Comandos propietarios `RX ...5002`: `70` (habilitar SMP) y opcionalmente `71` (deshabilitar SMP).
    - Comandos estándar SMP (`da2e7828-fbce-4e01-ae9e-261174997c48`): `STATE Read` (`0,1,0`), `UPLOAD Write` (`2,1,1`), `STATE Write` (`2,1,0` con `confirm: false` y luego `confirm: true`) y `OS RESET` (`2,0,5`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `storage_partition` (`0x0007A000..0x00080000`) **no es tocada por MCUboot**: `joya/app_id`, `joya/name`, `joya/emergency` y `joya/routine` sobreviven intactos a través de la actualización OTA.
+   - `storage_partition` (`0x0007A000..0x00080000`) **no es tocada por MCUboot**: `joya/app_id`, `joya/name`, `joya/emergency` y `joya/routine_event` sobreviven intactos a través de la actualización OTA.
 
 9. **Temporizadores y *work items* involucrados**:
    - `idle_close_work` (`2 min`, cancelado durante `UPLOAD`), `OS_RESET_MS` (`250 ms`), `test_setup_sem` (`10 s`), `critical_window_work` (`5 min`), `confirmation_deadline_work` (`5 min`), `guard_work` (`10 s` / `WDT0` `30 s`).
@@ -1749,7 +1735,7 @@ sequenceDiagram
    - Posteriormente, el cliente reconecta y relanza `UPLOAD` de la misma imagen `.signed.bin`.
 
 3. **Eventos de hardware e interrupciones**:
-   - Expiración del *Supervision Timeout* BLE (`6,0 s`) en 28A → posterior reconexión RF y continuación de escrituras `NVMC` en `slot1_partition` a partir de la última frontera grabada por `stream_flash`.
+   - Expiración del *Supervision Timeout* BLE (`12,0 s` preferido) en 28A → posterior reconexión RF y continuación de escrituras `NVMC` en `slot1_partition` a partir de la última frontera grabada por `stream_flash`.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
    - **En Subcaso 28A (Desconexión BLE)**:
@@ -1768,7 +1754,7 @@ sequenceDiagram
    - Al caer el enlace: `service_enabled: true → false`, `uploading: true → false`, `current_state: STATE_AUTHENTICATED → STATE_BONDED_DISCONNECTED` (o `STATE_UNPAIRED` con `critical_idle = true` si `battery_level == 2`).
 
 6. **Acciones locales y patrones hápticos**:
-   - Vibración `HAPTICS_PATTERN_ACK_CONNECTION` únicamente al volver a autenticar tras reconectar.
+   - Sin vibración durante el corte ni al volver a autenticar tras reconectar.
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Tras reconectar: obligatorio repetir handshake completo (`CCC TX` → `RX_AUTH` → `0x05` → `RX 0x70` → GATT Service Discovery SMP → `UPLOAD` con `sha`).
@@ -1819,7 +1805,7 @@ sequenceDiagram
    - Durante los `5 min` de Escenario 29B anuncia `"Joya Setup"` (+ iBeacon `...6001` si tenía `APP_ID`). Tras el rollback y los `60 s` de verificación ADC, vuelve a anunciar su nombre habitual `"Joya"` / `"Joya de <sufijo>"` + iBeacon `...6001`, y si el cliente consulta `STATE` vía SMP verá nuevamente activa y confirmada la versión anterior en el slot `0` (y la candidata fallida desplazada de vuelta al slot `1` sin flag `pending`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
-   - `storage_partition` permanece intacta. *(Nota de compatibilidad hacia atrás verificada en [src/app_state.c](../../src/app_state.c#L722-L724): gracias a grabar el tombstone de `joya/routine` antes de `joya/emergency` y codificar `EMERGENCY_NONE/PENDING_ACK` como `0/1`, incluso un rollback hacia un firmware anterior conserva compatibilidad limpia en NVS)*.
+   - `storage_partition` permanece intacta (`joya/app_id`, `joya/emergency`, `joya/routine_event` y `joya/name` conservan compatibilidad limpia).
 
 9. **Temporizadores y *work items* involucrados**:
    - `confirmation_deadline_work` (`5 min`), `critical_window_work` (`5 min`), `WDT0` (`30 s`, alimentado por `MCUboot` durante ambos swaps).
@@ -1889,42 +1875,56 @@ sequenceDiagram
 
 ---
 
-### UC-31 — Fallas del sistema háptico (`DRV2605` no detectado en arranque o fallo I2C en mitad de patrón con `completion`, emisión de `0xE5`)
+### UC-31 — Fallas del sistema háptico (`DRV2605` ausente o error I2C `0xE5`) y diagnóstico bajo demanda (`0x72` → `0xA1 RR SS`)
 
 1. **Precondiciones del sistema**:
    - **Subcaso 31A (Falla en arranque)**: `DRV2605` desconectado, sin alimentación en `P0.07` o sin resistencias pull-up externas en `P0.08`/`P0.06` ([boards/joya/joya_nrf52/joya_nrf52-pinctrl.dtsi](../../boards/joya/joya_nrf52/joya_nrf52-pinctrl.dtsi#L9) deshabilita pull-ups internos).
    - **Subcaso 31B (Falla en ejecución durante patrón crítico)**: `haptics_ready == true`, `haptics_allowed == 1`, sesión autenticada con `CCC` de `DIAGNOSTICS` (`...5202`) suscripto, y la usuaria ejecuta suspensión (`5..15 s`, `HOLD_SUSPEND`) o alcanza los `15 s` de Factory Reset (`HOLD_FACTORY_RESET`) justo cuando ocurre un ruido/fallo en el bus I2C (`TWIM0`).
+   - **Subcaso 31C (Autodiagnóstico háptico bajo demanda `0x72`, introducido en `v2.4.0`)**: sesión en `STATE_AUTHENTICATED` con `CCC` de `DIAGNOSTICS` (`...5202`) suscripto (`ble_diagnostics_session() != 0`), enviando `0x72` (`COMMAND_HAPTIC_DIAGNOSTIC`) en `RX` (`...5002`).
 
 2. **Acciones de la usuaria / estímulo externo**:
-   - Arranque con avería háptica (31A) o ejecución de cualquier gesto con retroalimentación táctil bajo perturbación I2C (31B).
+   - Arranque con avería háptica (31A), ejecución de un gesto con retroalimentación táctil bajo perturbación I2C (31B), o comando de test eléctrico remoto `0x72` desde la app / `joya_console.py` (31C).
 
 3. **Eventos de hardware e interrupciones**:
-   - `TWIM0` (`100 kHz`): error `ADDRESS NACK` / `DATA NACK` o expiración del timeout del driver nRFX (`CONFIG_I2C_NRFX_TRANSFER_TIMEOUT = 500 ms`). Caída de `P0.07 = 0` y paso de `TWIM0` a `PM_DEVICE_ACTION_SUSPEND`.
+   - `TWIM0` (`100 kHz`): error `ADDRESS NACK` / `DATA NACK`, expiración del timeout del driver nRFX (`CONFIG_I2C_NRFX_TRANSFER_TIMEOUT = 500 ms`), o ejecución en `DRV2605` del modo `DRV2605_MODE_DIAGNOSTIC = 0x06` (`P0.07 = 1`, excitación de impedancia sobre el motor ERM y sondeo de `REG_GO` cada `10 ms` hasta `HAPTICS_DIAGNOSTIC_TIMEOUT_MS = 2500 ms`). Caída final de `P0.07 = 0` y paso de `TWIM0` a `PM_DEVICE_ACTION_SUSPEND`.
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Subcaso 31A (`main`, [src/haptics.c](../../src/haptics.c#L485-L580))**:
+   - **Subcaso 31A (`main`, [src/haptics.c](../../src/haptics.c))**:
      1. `haptics_init()` sube `P0.07 = 1`, espera `10 ms`, ejecuta `i2c_recover_bus(haptic_i2c)` y prueba `drv2605_probe_addr(0x5A)` y luego `0x5B`.
-     2. Al fallar ambos, salta a `fail:` ([src/haptics.c](../../src/haptics.c#L576-L580)): baja `P0.07 = 0`, pone `haptic_enabled = false`, deja `haptics_ready = false` y devuelve `-ENODEV` (`DIAG_INIT_HAPTIC` queda en `0` → `A0 17`). *(Observación menor de consumo en la ruta de error `fail:` *(a)*: a diferencia del camino exitoso que llama `drv2605_idle()` → `haptics_i2c_suspend()`, la etiqueta `fail:` apaga `P0.07` pero **omite llamar `haptics_i2c_suspend()`**, dejando `TWIM0` en estado `default` en lugar de `sleep`)*.
-     3. En adelante, toda llamada `haptics_play_with_completion()` retorna inmediatamente `-ENODEV`, y tanto `EV_BTN_SUSPEND_REQUEST` ([src/app_state.c](../../src/app_state.c#L645-L649)) como `EV_BTN_FACTORY_THRESHOLD` ([src/app_state.c](../../src/app_state.c#L667-L669)) contemplan `ret != 0` para completar la suspensión o el Factory Reset sin depender del motor!
+     2. Al fallar ambos, salta a `fail:`: baja `P0.07 = 0`, pone `haptic_enabled = false`, deja `haptics_ready = false` y devuelve `-ENODEV` (`DIAG_INIT_HAPTIC` queda en `0` → `A0 17`). *(Observación menor de consumo en `fail:`: omite llamar `haptics_i2c_suspend()`, dejando `TWIM0` en estado `default`)*.
+     3. En adelante, toda llamada `haptics_play_with_completion()` retorna inmediatamente `-ENODEV`, y tanto `EV_BTN_SUSPEND_REQUEST` como `EV_BTN_FACTORY_THRESHOLD` contemplan `ret != 0` para completar la suspensión o el Factory Reset sin depender del motor!
    - **Subcaso 31B (`sysworkq` → `diagnostics_work` + `fsm_thread_id`)**:
-     1. Si falla `drv2605_wake()` al iniciar `haptics_play_with_completion()` ([src/haptics.c](../../src/haptics.c#L640-L644)): `drv2605_write_reg()` detecta `err < 0`, llama `diagnostics_report_error(DIAG_ERROR_I2C)` (`0xE5`), ejecuta `drv2605_idle()` y retorna `err < 0` a `process_event()`, que aplica de inmediato el fallback sin háptica.
-     2. Si el fallo I2C ocurre **en mitad de los escalones del patrón** dentro de `haptics_pattern_work_handler()` ([src/haptics.c](../../src/haptics.c#L433-L442)):
-        - `drv2605_set_rtp(amplitude)` falla y reporta `0xE5` vía `diagnostics_report_error(DIAG_ERROR_I2C)`.
-        - Llama `drv2605_idle()` (`P0.07 = 0`, `i2c0` suspendido).
-        - Extrae `completion = pattern_completion`, limpia `pattern_completion = NULL` **y ejecuta obligatoriamente `completion()`** ([src/haptics.c](../../src/haptics.c#L436-L440)), encolando `EV_HAPTICS_SUSPEND_DONE` o `EV_HAPTICS_FACTORY_DONE`!
-     3. *(Protección análoga en efectos de librería `haptics_effect_work_handler()`, [src/haptics.c](../../src/haptics.c#L447-L459), nota *(d)* ya que `haptics_play_effect()` no tiene invocadores activos en `c1128e5`)*: si falla `drv2605_read_reg(DRV2605_REG_GO)` o el chip nunca baja el bit `GO` tras `1000` lecturas (`10 s`), fuerza `drv2605_idle()`.
-     4. *(Código huérfano histórico *(d)*)*: `static int nbm_bypass_init(void)` ([src/haptics.c](../../src/haptics.c#L465-L479)) para el antiguo supercapacitor booster `NBM5100A` (`0x2E`) permanece definido pero jamás es invocado.
+     1. Si falla `drv2605_wake()` al iniciar `haptics_play_with_completion()`: `drv2605_write_reg()` reporta `0xE5` (`DIAG_ERROR_I2C`), ejecuta `drv2605_idle()` y retorna `err < 0` a `process_event()`, que aplica de inmediato el fallback sin háptica.
+     2. Si el fallo I2C ocurre **en mitad de los escalones del patrón** dentro de `haptics_pattern_work_handler()`:
+        - `drv2605_set_rtp(amplitude)` falla y reporta `0xE5`.
+        - Llama `drv2605_idle()` (`P0.07 = 0`, `i2c0` suspendido) **y ejecuta obligatoriamente `completion()`**, encolando `EV_HAPTICS_SUSPEND_DONE` o `EV_HAPTICS_FACTORY_DONE`!
+   - **Subcaso 31C — Diagnóstico háptico bajo demanda (`0x72` → `0xA1 RR SS`, [src/app_state.c](../../src/app_state.c) y [src/haptics.c](../../src/haptics.c))**:
+     1. `on_rx_write_handler()` traduce `0x72` a `EV_APP_HAPTIC_DIAGNOSTIC`. `process_event()` exige `current_state == STATE_AUTHENTICATED && ble_is_authenticated_conn(entry->conn)` y captura `session = ble_diagnostics_session()` (si `session == 0` por no tener suscrito el CCC de `DIAGNOSTICS`, retorna sin tocar el hardware).
+     2. Invoca `haptics_diagnostic_start(session, haptic_diagnostic_complete)`:
+        - Si `!haptics_ready`: notifica inmediatamente `A1 02 FF` (`HAPTICS_DIAG_I2C_ERROR = 2`).
+        - Si `!atomic_get(&haptics_allowed)` (batería Nivel 1/2), `pattern_completion != NULL`, `diagnostic_active == true` o hay una emergencia activa (`is_in_emergency()`): notifica `A1 04 FF` (`HAPTICS_DIAG_BUSY = 4`).
+        - En condiciones normales: detiene cualquier patrón no crítico, despierta el `DRV2605` en `DRV2605_MODE_DIAGNOSTIC (0x06)`, escribe `REG_GO = 1` y agenda `haptics_diagnostic_work` cada **`10 ms`** (tope `2500 ms`).
+     3. Al limpiar el chip `GO == 0`, lee `DRV2605_REG_STATUS (0x00)`, vuelve a `drv2605_idle()` y clasifica el resultado en **`3 bytes` `[0xA1, result, status]`** sobre `DIAGNOSTICS` (`...5202`):
+        - `result = 0x00` (`OK`): actuador ERM sano (`status & 0x0A == 0`).
+        - `result = 0x01` (`ACTUATOR_FAIL`): motor abierto o en cortocircuito (`DRV2605_STATUS_DIAG_RESULT = BIT(3)`).
+        - `result = 0x02` (`I2C_ERROR`): fallo de bus durante el ensayo (`status = 0xFF`).
+        - `result = 0x03` (`TIMEOUT`): `GO` no bajó en `2500 ms` (`status = 0xFF`).
+        - `result = 0x04` (`BUSY`): ocupado, batería baja o cancelado en vuelo por una emergencia propia/social (`haptics_diagnostic_cancel()`).
+        - `result = 0x05` (`OVER_TEMP`): exceso térmico del driver (`DRV2605_STATUS_OVER_TEMP = BIT(1)`).
+   - *(Código residual no invocado *(d)*)*: `haptics_play_effect()` / `haptics_effect_work_handler()` y `nbm_bypass_init()` (`0x2E`) permanecen definidos en `src/haptics.c` sin llamadores en `v2.4.0`.
 
 5. **Transiciones de estado y banderas**:
    - Subcaso 31A: `haptics_ready = false`, `haptic_enabled = false`.
-   - Subcaso 31B: `active_pattern → HAPTICS_PATTERN_NONE`, `haptic_enabled → false`, `i2c_suspended → true`, `hold_pattern_done → true` (permitiendo completar `HOLD_SUSPEND` o `HOLD_FACTORY_RESET`).
+   - Subcaso 31B: `active_pattern → HAPTICS_PATTERN_NONE`, `haptic_enabled → false`, `i2c_suspended → true`, `hold_pattern_done → true`.
+   - Subcaso 31C: `diagnostic_active: false → true → false`, `haptic_enabled: false → true → false`.
 
 6. **Acciones locales y patrones hápticos**:
-   - Cese inmediato y seguro de excitación eléctrica sobre el motor ERM (`P0.07 = 0`). *(En placas de desarrollo `nrf52dk_nrf52832` con `CONFIG_JOYA_HAPTICS_TEST_INDICATOR=y`, [src/haptics_test_indicator.c](../../src/haptics_test_indicator.c#L23-L42) pulsa `led0` por `200 ms` antes de verificar `haptics_ready` siempre que la política de batería lo permita)*.
+   - Cese inmediato y seguro de excitación eléctrica sobre el motor ERM (`P0.07 = 0`).
 
 7. **Tramas BLE e interacción con la app móvil**:
    - Subcaso 31A: `DIAGNOSTICS` (`...5202`) reporta `A0 17`.
-   - Subcaso 31B: `Notify DIAGNOSTICS` (`...5202`) = **`E5`** (`1 byte`, `DIAG_ERROR_I2C`), despachado de forma no bloqueante por `diagnostics_work` si la sesión está autenticada y suscripta.
+   - Subcaso 31B: `Notify DIAGNOSTICS` (`...5202`) = **`E5`** (`1 byte`, `DIAG_ERROR_I2C`).
+   - Subcaso 31C: `RX` (`...5002`) = `72` → `Notify DIAGNOSTICS` (`...5202`) = **`A1 RR SS`** (`3 bytes`, ligado a `session` epoch, sin `0x05` en `TX`).
 
 8. **Lecturas y escrituras en NVS (`Settings`)**:
    - Ninguna (los errores de diagnóstico en tiempo real son *best-effort* en RAM sin escritura Flash para no desgastar ni bloquear NVS durante fallas).
@@ -1937,38 +1937,37 @@ sequenceDiagram
 
 ---
 
-### UC-32 — Errores de persistencia Flash/NVS (continuidad en RAM, `0xE1`, retención sin reboot en Factory Reset fallido y guarda `pending_routine_dirty`)
+### UC-32 — Errores de persistencia Flash/NVS (continuidad en RAM, `0xE1`, retención sin reboot en Factory Reset fallido y aislamiento de propietario en `joya/routine_event`)
 
 1. **Precondiciones del sistema**:
    - Degradación física de celdas NOR Flash en `storage_partition`, corrupción de metadatos NVS o `storage_persistent_available == false` tras un fallo previo de `storage_init()`.
 
 2. **Acciones de la usuaria / estímulo externo**:
    - Tres situaciones críticas de escritura/borrado NVS con fallo (`settings_save_one() != 0` o `settings_delete() != 0`):
-     - **Subcaso 32A**: guardado normal de `APP_ID`, fase de emergencia, rutina pendiente o nombre personalizado.
+     - **Subcaso 32A**: guardado normal de `APP_ID`, fase de emergencia, evento de rutina pendiente o nombre personalizado.
      - **Subcaso 32B**: ejecución de Factory Reset (`>= 15 s`, **UC-24**) cuando falla el borrado en Flash.
-     - **Subcaso 32C**: fallo al limpiar `joya/routine` antes de un `STOP` de emergencia (`0x42`) o antes de provisionar un **nuevo `APP_ID`** tras un Factory Reset parcial.
+     - **Subcaso 32C**: fallo al grabar el tombstone `0x00` de `"joya/routine_event"` antes de una emergencia o de un cambio de propietaria.
 
 3. **Eventos de hardware e interrupciones**:
    - Error devuelto por el controlador `NVMC` / subsistema `NVS` en `storage_partition` (`0x0007A000..0x00080000`).
 
 4. **Ruta de ejecución C e hilos involucrados** *(a) Comportamiento implementado*:
-   - **Subcaso 32A — Continuidad *RAM-first* y reporte `0xE1` ([src/flash_memory.c](../../src/flash_memory.c#L146-L185), [src/flash_memory.c](../../src/flash_memory.c#L263-L351))**:
-     - Las cuatro funciones `storage_save_app_id()`, `storage_save_emergency_phase()`, `storage_save_pending_routine()` y `storage_save_name()` actualizan **primero** el estado en SRAM (`joya_app_id`, `joya_emergency_phase`, `joya_pending_routine`, `joya_name`) y luego invocan `settings_save_one()`.
-     - Si `settings_save_one()` falla, llaman `diagnostics_report_error(DIAG_ERROR_FLASH_WRITE)` (**`0xE1`** en `...5202`) y retornan `1` (código positivo de advertencia no crítica). *(Detalle menor *(a)*: cuando falla `storage_save_pending_routine()`, reporta `0xE1` tanto dentro de `flash_memory.c:181` como nuevamente en el llamador `app_state.c:240/266/269/726/831`, lo que se coalesce limpiamente en `pending_error_code` bajo spinlock en [src/diagnostics.c](../../src/diagnostics.c#L78-L82)!).*
-     - Gracias a ello, una emergencia disparada con Flash rota **se envía igualmente por BLE y mantiene sus reintentos desde RAM** mientras no se corte la energía!
-   - **Subcaso 32B — Inhibición deliberada de `sys_reboot` en Factory Reset fallido ([src/app_state.c](../../src/app_state.c#L101-L117))**:
-     - En `factory_reset_and_reboot()`, `storage_factory_reset()` limpia primero toda la RAM (`joya_app_id = 0`, etc.) e intenta los `4` `settings_delete()` incluso si alguno falla ([src/flash_memory.c](../../src/flash_memory.c#L375-L397)).
+   - **Subcaso 32A — Continuidad *RAM-first* y reporte `0xE1` ([src/flash_memory.c](../../src/flash_memory.c))**:
+     - Las cuatro funciones `storage_save_app_id()`, `storage_save_emergency_phase()`, `storage_save_pending_routine_event()` y `storage_save_name()` actualizan **primero** el estado en SRAM (`joya_app_id`, `joya_emergency_phase`, `joya_pending_routine_event`, `joya_name`) y luego invocan `settings_save_one()`.
+     - Si `settings_save_one()` falla, llaman `diagnostics_report_error(DIAG_ERROR_FLASH_WRITE)` (**`0xE1`** en `...5202`) y retornan `1` (código positivo de advertencia no crítica).
+     - Gracias a ello, una emergencia o rutina disparada con Flash rota **se envía igualmente por BLE y mantiene sus reintentos desde RAM** mientras no se corte la energía!
+   - **Subcaso 32B — Inhibición deliberada de `sys_reboot` en Factory Reset fallido ([src/app_state.c](../../src/app_state.c))**:
+     - En `factory_reset_and_reboot()`, `storage_factory_reset()` limpia primero toda la RAM (`joya_app_id = 0`, etc.) e intenta los `5` `settings_delete()` (`joya/routine`, `joya/routine_event`, `joya/app_id`, `joya/emergency`, `joya/name`) incluso si alguno falla ([src/flash_memory.c](../../src/flash_memory.c)).
      - Si `storage_factory_reset() != 0`, `factory_reset_and_reboot()` reporta `0xE1`, fija **`suspended_idle = true`**, revierte **`reboot_pending = false`**, actualiza `sync_ibeacon_mode()` (`BLE_IBEACON_OFF`) y ejecuta **`return` SIN llamar `sys_reboot(SYS_REBOOT_COLD)`**!
-     - **Por qué no reinicia *(b)*:** como explica el comentario en [src/app_state.c](../../src/app_state.c#L110-L112), si reiniciara tras haber fallado `settings_delete("joya/app_id")`, `settings_load()` en el nuevo arranque restauraría silenciosamente el `APP_ID` viejo cuya eliminación falló! Al quedarse encendido en `suspended_idle` con la RAM limpia, el `APP_ID` viejo queda revocado en memoria y la usuaria puede reintentar el gesto.
-   - **Subcaso 32C — Invariante de seguridad `pending_routine_dirty` ([src/flash_memory.c](../../src/flash_memory.c#L8), [tests/test_pending_storage.c](../../tests/test_pending_storage.c#L152-L173))**:
-     - Si existía una rutina en Flash (`0x02`) y falla su limpieza (`storage_save_pending_routine(0)` o `settings_delete("joya/routine")`), queda `pending_routine_dirty = true`.
-     - **Barrera 1 (`STOP` de emergencia, [src/flash_memory.c](../../src/flash_memory.c#L297-L302))**: `storage_save_emergency_phase(EMERGENCY_NONE)` intenta limpiar de nuevo `storage_save_pending_routine(0)`; si vuelve a fallar, pone `joya_emergency_phase = EMERGENCY_NONE` en RAM (para no bloquear la sesión actual), pero **retorna `1` antes de escribir `0` en `joya/emergency` en Flash**. Si luego ocurre un reboot, Flash sigue conteniendo `joya/emergency != 0` y `storage_init()` purgará la rutina vieja sin entregársela jamás a la app como si fuera nueva!
-     - **Barrera 2 (Nueva vinculación tras Factory Reset parcial, [src/flash_memory.c](../../src/flash_memory.c#L266-L270) y [src/app_state.c](../../src/app_state.c#L931-L935))**: cuando una nueva usuaria intenta provisionar su `new_app_id`, `storage_save_app_id()` ve `is_app_id_empty() && pending_routine_dirty`, reintenta `storage_save_pending_routine(0)` y, si sigue fallando, **aborta antes de copiar `new_app_id` a `joya_app_id`**, devolviendo `1`; `process_event()` ve `is_app_id_empty() == true` y aborta el Setup sin enviar `ACK`, impidiendo asociar datos residuales a una nueva propietaria. Además, el formato de `17 B` de `joya/routine` incluye `pending_routine_owner[16]`, verificado con `memcmp` en `storage_init()` ([src/flash_memory.c](../../src/flash_memory.c#L243)).
+     - **Por qué no reinicia *(b)*:** si reiniciara tras haber fallado `settings_delete("joya/app_id")`, `settings_load()` en el nuevo arranque restauraría silenciosamente el `APP_ID` viejo cuya eliminación falló! Al quedarse encendido en `suspended_idle` con la RAM limpia, el `APP_ID` viejo queda revocado en memoria y la usuaria puede reintentar el gesto.
+   - **Subcaso 32C — Validación de propietario y emergencia en `"joya/routine_event"` ([src/flash_memory.c](../../src/flash_memory.c), [tests/test_pending_storage.c](../../tests/test_pending_storage.c))**:
+     - Cada registro activo en `"joya/routine_event"` (`17 B`) almacena `[0xA2, owner_app_id[16]]`.
+     - En `storage_init()`, tras `settings_load()`, el firmware verifica tres invariantes estrictos: `is_app_id_empty()`, `joya_emergency_phase != EMERGENCY_NONE` o `memcmp(pending_routine_owner, joya_app_id, 16) != 0`. Si cualquiera se cumple (por ejemplo, si el tombstone `0x00` había fallado antes de grabar una emergencia o antes de vincular una nueva propietaria), `storage_init()` descarta inmediatamente el evento en RAM y lo purga con `storage_save_pending_routine_event(false)`, impidiendo entregar una rutina obsoleta o ajena.
 
 5. **Transiciones de estado y banderas**:
    - 32A: transición funcional normal en RAM + `0xE1`.
    - 32B: `STATE_UNPAIRED`, `suspended_idle = true`, `reboot_pending = false`, `joya_app_id = {0}` en RAM.
-   - 32C: `pending_routine_dirty = true` bloquea persistencia inconsistente en `joya/emergency` o nuevo `joya/app_id`.
+   - 32C: descarte automático en `storage_init()` si `owner_app_id != joya_app_id` o `is_in_emergency()`.
 
 6. **Acciones locales, BLE, NVS y temporizadores**:
    - Notificación `Notify DIAGNOSTICS` (`...5202`) = **`E1`** (`DIAG_ERROR_FLASH_WRITE`, siempre que el enlace esté autenticado y suscripto; en 32B `ble_disconnect()` se llamó justo antes en `L106`, por lo que `0xE1` habitualmente no saldrá al aire en ese subcaso).
@@ -2023,6 +2022,7 @@ sequenceDiagram
 |---|---|---|---|---|
 | **`A0 1F`** (`2 B`) | `0xA0 \| (BLE \| BUTTON \| SETTINGS \| HAPTIC \| BATTERY)` | Fin de `main()` (lectura GATT o notificación post-auth) | **UC-01**, **UC-02**, **UC-04** | Fijo en RAM durante todo el ciclo de encendido |
 | **`A0 MM`** (`MM != 0x1F`) | Máscara parcial de inicialización | Fallo de algún subsistema en `main()` (`A0 1B` Settings, `A0 1D` Button, `A0 17` Haptic, `A0 0F` Battery) | **UC-30**, **UC-31A** | Fijo en RAM durante todo el ciclo de encendido |
+| **`A1 RR SS`** (`3 B`) | `DIAG_HAPTIC_RESULT` (`RR` = `0..5`: `OK`, `ACTUATOR`, `I2C`, `TIMEOUT`, `BUSY`, `OVER_TEMP`; `SS` = `REG_STATUS` o `0xFF`) | Fin o rechazo del autodiagnóstico bajo demanda `0x72` (`DRV2605_MODE_DIAGNOSTIC`) | **UC-31C** | Notificación efímera ligada a `session` |
 | **`0xE1`** (`1 B`) | `DIAG_ERROR_FLASH_WRITE` | Fallo de `settings_save_one()` o `storage_factory_reset()` | **UC-32A**, **UC-32B**, **UC-32C** | Volátil best-effort (`1` slot en `diagnostics_work`) |
 | **`0xE2`** (`1 B`) | `DIAG_ERROR_SETTINGS_LOAD` | Fallo de `settings_load()` en `storage_init()` *(emitido antes de `bt_enable`, reflejado en `A0 1B`)* | **UC-30**, **UC-32** | Volátil (no sale por BLE en boot; véase bit `0x04`) |
 | **`0xE3`** (`1 B`) | `DIAG_ERROR_EVENT_QUEUE_FULL` | `k_msgq_put(&event_queue, ..., K_NO_WAIT) != 0` (`20/20` ocupados) | **UC-33B** | Volátil best-effort |
@@ -2033,12 +2033,11 @@ sequenceDiagram
 
 | Gesto físico en `P0.13` | Régimen normal conectado (`STATE_AUTHENTICATED`, sin emergencia) | Régimen normal desconectado (`STATE_BONDED_DISCONNECTED` con `APP_ID`) | En emergencia activa (`EMERGENCY_PENDING_ACK` o `EMERGENCY_ACKED`) | En suspensión manual (`suspended_idle == true`, `critical_idle == false`) | En reposo crítico Nivel 2 (`suspended_idle == true`, `critical_idle == true`) | Durante carga OTA activa (`uploading \|\| upload_complete`) |
 |---|---|---|---|---|---|---|
-| **`1 clic` (`< 0,5 s`)** `EV_BTN_1_PULSE` | Vibra `700 ms` + envía `0x02` (**UC-14A**) | Vibra `700 ms` + persiste `0x02` en `joya/routine` (**UC-14B**) | **Ignorado** (**UC-11/13**) | **Ignorado** (barrera `suspended_idle`) | **Ignorado** (barrera `suspended_idle`) | Procesado normal (si no hay emergencia) |
-| **`2 clics` (`< 0,5 s` c/u)** `EV_BTN_2_PULSE` | **Ignorado** (`ble_has_connection() == true`) | Reintenta Adv + iBeacon + vibra `700 ms` (**UC-03C**) | Si desconectado: permite reconectar; si conectado: ignorado | **Reactiva** hacia `STATE_SETUP_MODE` (`90 s`) + vibra `700 ms` (**UC-23**) | Si sigue Nivel 2: abre **ventana crítica `5 min`** (**UC-20B**); si recuperó batería: reactiva (**UC-21C**) | Ignorado (hay conexión BLE activa) |
-| **`3+ clics` (`< 0,5 s` c/u)** `EV_BTN_EMERGENCY` | Vibra `2000 ms`, borra rutina, persiste `1` y envía `0x04` + retries (**UC-08**) | Vibra `2000 ms`, borra rutina, persiste `1` y asegura Adv + iBeacon (**UC-09A**) | En `PENDING_ACK`: solo vibra `2000 ms` (**UC-13A**); en `ACKED`: re-dispara a `PENDING_ACK` (**UC-13B**) | **Ignorado** (exige despertar antes con `2 clics`, **UC-09/23**) | **Ignorado** hasta abrir ventana crítica con `2 clics` (**UC-20B**) | Dispara emergencia normalmente (máxima prioridad humana) |
-| **Hold medio (`0,5..5 s`)** `EV_BTN_LONG_PRESS` | Vibra `2×200 ms` + envía `0x03` (**UC-15**) | Vibra `2×200 ms` + persiste `0x03` en `joya/routine` (**UC-15/16**) | **Ignorado** (**UC-11/13**) | **Ignorado** (barrera `suspended_idle`) | **Ignorado** (barrera `suspended_idle`) | Procesado normal (si no hay emergencia) |
+| **`1 clic` (`< 5 s`)** `EV_BTN_1_PULSE` | Vibra `200 ms`, persiste `joya/routine_event` y envía `0x02` cada `5 s` hasta `0x46` (**UC-14A/15**) | Vibra `200 ms` + persiste `[0xA2, app_id]` en `joya/routine_event` (**UC-14B/16**) | **Ignorado** (**UC-11/13**) | **Ignorado** (barrera `suspended_idle`) | **Ignorado** (barrera `suspended_idle`) | Procesado normal (si no hay emergencia) |
+| **`2 clics` (`< 5 s` c/u)** `EV_BTN_2_PULSE` | **Ignorado** (`ble_has_connection() == true`) | Reintenta Adv + iBeacon + vibra `700 ms` (**UC-03C**) | Si desconectado: permite reconectar; si conectado: ignorado | **Reactiva** hacia `STATE_SETUP_MODE` (`90 s`) + vibra `700 ms` (**UC-23**) | Si sigue Nivel 2: abre **ventana crítica `5 min`** (**UC-20B**); si recuperó batería: reactiva (**UC-21C**) | Ignorado (hay conexión BLE activa) |
+| **`3+ clics` (`< 5 s` c/u)** `EV_BTN_EMERGENCY` | Vibra `2000 ms`, borra rutina, persiste `1` y envía `0x04` + retries (**UC-08**) | Vibra `2000 ms`, borra rutina, persiste `1` y asegura Adv + iBeacon (**UC-09A**) | En `PENDING_ACK`: solo vibra `2000 ms` (**UC-13A**); en `ACKED`: re-dispara a `PENDING_ACK` (**UC-13B**) | **Despierta directo**, vibra `2000 ms`, persiste `1` e inicia Adv + iBeacon (**UC-09A/23**) | **Abre ventana crítica `5 min`**, persiste `1` e inicia Adv + iBeacon sin vibrar (**UC-09A/20B**) | Dispara emergencia normalmente (máxima prioridad humana) |
 | **Hold largo (`5..15 s`)** `EV_BTN_SUSPEND_REQUEST` | Vibra `1400 ms` al soltar → desconecta y entra en `suspended_idle` (**UC-22**) | Vibra `1400 ms` al soltar → apaga Adv y entra en `suspended_idle` (**UC-22**) | Detiene alertas activas y entra en `suspended_idle` (conserva fase en NVS) | **Ignorado** (ya está en `suspended_idle`) | **Ignorado** (ya está en `suspended_idle`) | **Bloqueado / ignorado** (`ota_access_is_update_active()`, **UC-22/27**) |
-| **Hold muy largo (`>= 15 s`)** `FACTORY_THRESHOLD` + `FACTORY_RESET` | Vibra `3×200 ms` a los `15 s` + al soltar borra NVS y `sys_reboot` (**UC-24**) | Igual (**UC-24**) | Detiene emergencia, borra NVS y `sys_reboot` (**UC-24**) | **Ejecuta Factory Reset completo** (atraviesa barrera `suspended_idle`, **UC-24**) | **Ejecuta Factory Reset completo** (sin vibración, `hold_pattern_done=true`, **UC-24**) | **Bloqueado** (`hold_blocked = true`, **UC-24/27**) |
+| **Hold muy largo (`>= 15 s`)** `FACTORY_THRESHOLD` + `FACTORY_RESET` | Vibra `3×200 ms` a los `15 s` + al soltar borra 5 claves NVS y `sys_reboot` (**UC-24**) | Igual (**UC-24**) | Detiene emergencia, borra 5 claves NVS y `sys_reboot` (**UC-24**) | **Ejecuta Factory Reset completo** (atraviesa barrera `suspended_idle`, **UC-24**) | **Ejecuta Factory Reset completo** (sin vibración, `hold_pattern_done=true`, **UC-24**) | **Bloqueado** (`hold_blocked = true`, **UC-24/27**) |
 
 ---
 

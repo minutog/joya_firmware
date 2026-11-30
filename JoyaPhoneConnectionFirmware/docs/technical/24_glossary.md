@@ -1,6 +1,6 @@
 # 24. Glosario Técnico Integral del Firmware de Joya
 
-> **Propósito del capítulo:** Proveer una referencia terminológica rigurosa, autocontenida y verificada contra el código del commit `c1128e5d0c0d6f98be0a580d287c0926ca27f01f`. Cada entrada define primero el **significado estándar en ingeniería de sistemas embebidos** y detalla a continuación su **materialización exacta en el firmware de Joya** (archivos, funciones, registros, parámetros y consecuencias sobre consumo, latencia, memoria o confiabilidad).
+> **Propósito del capítulo:** Proveer una referencia terminológica rigurosa, autocontenida y verificada contra el código de la versión `v2.4.0` (commit `5eedca4`). Cada entrada define primero el **significado estándar en ingeniería de sistemas embebidos** y detalla a continuación su **materialización exacta en el firmware de Joya** (archivos, funciones, registros, parámetros y consecuencias sobre consumo, latencia, memoria o confiabilidad).
 
 ---
 
@@ -18,7 +18,7 @@ flowchart TD
     ZEP --> STO["Persistencia Settings/NVS (ATE, Append-only, Garbage Collection)"]
     ZEP --> OTA["MCUboot + MCUmgr SMP (Slot 0/1, Swap Move, TLV, Trailer, CBOR)"]
     ZEP --> HAP["Subsistema Háptico (DRV2605, ERM Open-Loop, RTP, OD_CLAMP)"]
-    BLE --> JOYA["Modelo Propio de Joya (APP_ID, FSM, Emergency Phase, Pending Routine, Tombstone)"]
+    BLE --> JOYA["Modelo Propio de Joya (APP_ID, FSM, Emergency Phase, Routine Delivery, Tombstone)"]
     STO --> JOYA
     OTA --> JOYA
     HAP --> JOYA
@@ -54,7 +54,7 @@ flowchart TD
 
 ### `k_work_delayable` (Delayable Work Item)
 - **Definición estándar:** Extensión de `k_work` combinada con un temporizador del kernel (`_timeout`) que inserta automáticamente el ítem en la *workqueue* destino una vez transcurrido el plazo programado mediante `k_work_schedule()` o `k_work_reschedule()`.
-- **Aplicación en Joya:** El firmware articula la totalidad de sus temporizadores de negocio sobre **13 instancias de `k_work_delayable`** despachadas sobre `sysworkq` (véase catálogo completo en [19_timers_parameters.md](19_timers_parameters.md)): `connection_timeout_work`, `emergency_retry_work`, `advertising_restart_work` y `critical_window_work` en [`src/app_state.c`](../../src/app_state.c) (`16–19`); `debounce_work`, `click_window_work` y `factory_hold_work` en [`src/button.c`](../../src/button.c) (`14–16`); `haptics_pattern_work` y `haptics_effect_work` en [`src/haptics.c`](../../src/haptics.c) (`43–45`); `battery_monitor_work` en [`src/battery.c`](../../src/battery.c) (`43`); `idle_close_work` en [`src/ota_access.c`](../../src/ota_access.c) (`11`); `confirmation_deadline_work` en [`src/test_image_guard.c`](../../src/test_image_guard.c) (`20`); y `guard_work` en [`src/wdt_guard.c`](../../src/wdt_guard.c) (`50`) (más `test_led_off_work` en compilaciones de diagnóstico DK).
+- **Aplicación en Joya:** El firmware articula la totalidad de sus temporizadores de negocio sobre **15 instancias de `k_work_delayable`** despachadas sobre `sysworkq` (véase catálogo completo en [19_timers_parameters.md](19_timers_parameters.md)): `connection_timeout_work`, `emergency_retry_work`, `auth_delivery_retry_work`, `advertising_restart_work` y `critical_window_work` en [`src/app_state.c`](../../src/app_state.c); `debounce_work`, `click_window_work` y `factory_hold_work` en [`src/button.c`](../../src/button.c); `haptics_pattern_work`, `haptics_effect_work` y `haptics_diagnostic_work` en [`src/haptics.c`](../../src/haptics.c); `battery_monitor_work` en [`src/battery.c`](../../src/battery.c); `idle_close_work` en [`src/ota_access.c`](../../src/ota_access.c); `confirmation_deadline_work` en [`src/test_image_guard.c`](../../src/test_image_guard.c); y `guard_work` en [`src/wdt_guard.c`](../../src/wdt_guard.c) (más `test_led_off_work` en compilaciones de diagnóstico DK).
 
 ### `PM_DEVICE` (Device Runtime / System Power Management)
 - **Definición estándar:** Subsistema de Zephyr (`CONFIG_PM_DEVICE=y`) que expone una interfaz uniforme (`pm_device_action_run()`) para transicionar controladores de periféricos individuales entre estados activos (`PM_DEVICE_ACTION_RESUME`) y estados de mínimo consumo (`PM_DEVICE_ACTION_SUSPEND`), desconectando relojes internos y aplicando configuraciones `pinctrl` de sueño (`sleep`).
@@ -160,10 +160,10 @@ flowchart LR
 ### `CCC` / `CCCD` (Client Characteristic Configuration Descriptor)
 - **Definición estándar:** Descriptor estándar Bluetooth SIG (UUID `0x2902`) adjunto a toda característica con propiedad `NOTIFY` o `INDICATE`. El cliente escribe `0x0001` (`BT_GATT_CCC_NOTIFY`) para suscribirse a notificaciones asíncronas del servidor o `0x0000` para cancelar la suscripción.
 - **Aplicación en Joya:** Joya declara **cuatro descriptores CCC independientes** en [`src/ble_driver.c`](../../src/ble_driver.c) (más un quinto dinámico cuando se registra SMP):
-  1. `TX` (`...5001`, `on_ccc_changed()`): **obligatorio en el handshake de sesión**; escribir `0x0001` encola `EV_BLE_NOTIFY_ENABLED` haciendo avanzar la FSM de `STATE_WAITING_NOTIFICATION_ENABLE` a `STATE_SETUP_WAITING_IDENTIFIER`.
-  2. `DIAGNOSTICS` (`...5202`, `on_diagnostics_ccc_changed()`): dispara el envío inicial `0xA0 MM` si la conexión ya está autenticada y habilita errores `0xE1..0xE5`.
+  1. `TX` (`...5001`, `on_ccc_changed()`): **obligatorio para entregar notificaciones de comando**; escribir `0x0001` encola `EV_BLE_NOTIFY_ENABLED` haciendo avanzar la FSM de `STATE_WAITING_NOTIFICATION_ENABLE` a `STATE_SETUP_WAITING_IDENTIFIER` (o completando el envío de `0x05` y eventos pendientes si `APP_ID` se escribió antes y activó `auth_ack_pending`).
+  2. `DIAGNOSTICS` (`...5202`, `on_diagnostics_ccc_changed()`): dispara el envío inicial `0xA0 MM` si la conexión ya está autenticada y habilita resultados de diagnóstico háptico `0xA1 RR SS` (`0x72`) y errores `0xE1..0xE5`.
   3. `BATTERY_CHANGE` (`...5301`, `on_battery_change_ccc_changed()`): encola `EV_BLE_BATTERY_NOTIFY_ENABLED` para notificar el nivel confirmado actual (`0/1/2`).
-  4. `BATTERY_MEASUREMENT` (`...5302`, `on_battery_measurement_ccc_changed()`): habilita el flujo periódico de milivoltios (`uint16_t` LE).
+  4. `BATTERY_MEASUREMENT` (`...5302`, `on_battery_measurement_ccc_changed()`): habilita el flujo periódico (`60 s`/`10 s`) y bajo demanda (`0x73`) de milivoltios (`uint16_t` LE).
   Como no hay *bonding* (`CONFIG_BT_SMP=n`), todas las banderas CCC se reinician a `false` en cada nueva conexión (`on_connected()`, líneas `234–237`).
 
 ### `DLE` (Data Length Extension)
@@ -196,7 +196,7 @@ flowchart LR
 
 ### `RPA` (Resolvable Private Address)
 - **Definición estándar:** Mecanismo de privacidad de capa de enlace BLE (`LE Privacy`) mediante el cual un dispositivo rota periódicamente (p. ej. cada `15 minutos`) su dirección MAC aleatoria en el aire generando un hash de 24 bits con una clave `IRK` (*Identity Resolving Key*) compartida solo con pares vinculados (*bonded*), impidiendo el rastreo físico por observadores externos.
-- **Aplicación en Joya:** **No utilizado en `c1128e5`** (`# CONFIG_BT_CTLR_PRIVACY is not set` y `# CONFIG_BT_SMP is not set`). Al carecer de *bonding* e intercambio de `IRK`, Joya opera siempre con una dirección estática invariable (véase **LIM-09** en [23_known_limitations.md](23_known_limitations.md)).
+- **Aplicación en Joya:** **No utilizado en `v2.4.0`** (`# CONFIG_BT_CTLR_PRIVACY is not set` y `# CONFIG_BT_SMP is not set`). Al carecer de *bonding* e intercambio de `IRK`, Joya opera siempre con una dirección estática invariable (véase **LIM-09** en [23_known_limitations.md](23_known_limitations.md)).
 
 ### `Service Changed`
 - **Definición estándar:** Característica estándar del servicio *Generic Attribute* (`0x1801` / característica `0x2A05`) mediante la cual un servidor con base de datos GATT dinámica (`CONFIG_BT_GATT_DYNAMIC_DB=y`) indica al cliente qué rango de *handles* ATT fue añadido o eliminado para invalidar cachés locales.
@@ -212,13 +212,13 @@ flowchart LR
 
 ### `Supervision Timeout`
 - **Definición estándar:** Tiempo máximo que tanto el Central como el Periférico toleran sin recibir ningún paquete de radio válido del par antes de declarar caído el enlace físico (razón HCI `BT_HCI_ERR_CONN_TIMEOUT = 0x08`) e invocar el callback de desconexión.
-- **Aplicación en Joya:** Solicitado en `CONFIG_BT_PERIPHERAL_PREF_TIMEOUT=600` (`600 × 10 ms = 6,0 segundos`, [`prj.conf`](../../prj.conf) línea `65`), cumpliendo la cota inferior exigida por Apple (`>= 6 s`). Determina cuánto tarda Joya en detectar que la usuaria se alejó abruptamente del teléfono para ejecutar `on_disconnected()`, iniciar el advertising de reconexión y activar el iBeacon.
+- **Aplicación en Joya:** Solicitado en `CONFIG_BT_PERIPHERAL_PREF_TIMEOUT=1200` (`1200 × 10 ms = 12,0 segundos`, [`prj.conf`](../../prj.conf) línea `65`). Determina cuánto tarda Joya en detectar que la usuaria se alejó abruptamente del teléfono para ejecutar `on_disconnected()`, iniciar el advertising de reconexión y activar el iBeacon.
 
 ---
 
 ## 24.6. Subsistema iBeacon
 
-*(Profundización en [08_ibeacon.md](08_ibeacon.md) y [`docs/IBEACON.md`](../../docs/IBEACON.md)).*
+*(Profundización en [08_ibeacon.md](08_ibeacon.md) y [`docs/otros/IBEACON.md`](../../docs/otros/IBEACON.md)).*
 
 Estructura exacta en aire del paquete `connection_ibeacon_ad` ([`src/ble_driver.c`](../../src/ble_driver.c) líneas `52–58`, `30 bytes` totales):
 
@@ -251,11 +251,11 @@ Estructura exacta en aire del paquete `connection_ibeacon_ad` ([`src/ble_driver.
 
 ### `Proximity UUID`
 - **Definición estándar:** Identificador universalmente único de 128 bits transmitido en orden de red (*big-endian*) en los bytes `4..19` de los datos de fabricante iBeacon, empleado para distinguir las balizas de una organización/aplicación respecto del resto del espectro.
-- **Aplicación en Joya:** En el commit `c1128e5` existe **un único `Proximity UUID`**: `JOYA_IBEACON_CONNECTION_UUID_BYTES` = `a407e00a-00c1-464d-9173-2cb8be586001` ([`include/ble_driver.h`](../../include/ble_driver.h) líneas `37–39`). Notar que a diferencia de los UUIDs GATT en Zephyr (`BT_UUID_128_ENCODE`, que invierte los octetos a *little-endian*), en el iBeacon los 16 bytes se colocan en orden visual directo. El antiguo UUID de emergencia (`...6002`) fue suprimido en `c1128e5`.
+- **Aplicación en Joya:** En `v2.4.0` existe **un único `Proximity UUID`**: `JOYA_IBEACON_CONNECTION_UUID_BYTES` = `a407e00a-00c1-464d-9173-2cb8be586001` ([`include/ble_driver.h`](../../include/ble_driver.h) líneas `37–39`). Notar que a diferencia de los UUIDs GATT en Zephyr (`BT_UUID_128_ENCODE`, que invierte los octetos a *little-endian*), en el iBeacon los 16 bytes se colocan en orden visual directo. El antiguo UUID de emergencia (`...6002`) fue suprimido desde `c1128e5`.
 
 ### `Region Monitoring`
 - **Definición estándar:** Servicio de sistema operativo móvil (particularmente `CLLocationManager.startMonitoring(for: CLBeaconRegion)` en iOS y escaneos filtrados por hardware en Android) capaz de despertar en segundo plano una aplicación cerrada o suspendida cuando el controlador Bluetooth detecta la aparición o desaparición de un `Proximity UUID` registrado.
-- **Aplicación en Joya:** Mecanismo esencial por el cual Joya logra reconectar automáticamente con el smartphone tras haber estado fuera de alcance: mientras Joya tiene `APP_ID` guardado y está desconectada (y fuera de suspensión/batería crítica), emite `BLE_IBEACON_CONNECTION` junto al advertising conectable (`ibeacon_mode_for_state(true)` en [`include/ibeacon_policy.h`](../../include/ibeacon_policy.h)) para que el sistema operativo despierte a la app, esta establezca la conexión GATT, se autentique y reciba cualquier emergencia (`0x04`) o rutina (`0x02`/`0x03`) pendiente.
+- **Aplicación en Joya:** Mecanismo esencial por el cual Joya logra reconectar automáticamente con el smartphone tras haber estado fuera de alcance: mientras Joya tiene `APP_ID` guardado y está desconectada (y fuera de suspensión/batería crítica), emite `BLE_IBEACON_CONNECTION` junto al advertising conectable (`ibeacon_mode_for_state(true)` en [`include/ibeacon_policy.h`](../../include/ibeacon_policy.h)) para que el sistema operativo despierte a la app, esta establezca la conexión GATT, se autentique y reciba cualquier emergencia (`0x04`) o evento de rutina (`0x02`) pendiente.
 
 ---
 
@@ -265,26 +265,26 @@ Estructura exacta en aire del paquete `connection_ibeacon_ad` ([`src/ble_driver.
 
 ### `APP_ID` (Application Identifier)
 - **Definición estándar (dominio Joya):** Token simétrico precompartido de `16 bytes` (`SIZE_APP_ID = 16`, [`include/app_state.h`](../../include/app_state.h) línea `4`) generado por la aplicación móvil durante el emparejamiento inicial (*Trust On First Use*) para vincular lógicamente una joya con una instancia de la aplicación. *(Ejemplo sintético de vector de prueba: `00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F`).*
-- **Aplicación en Joya:** Almacenado en RAM en `uint8_t joya_app_id[16]` y persistido en NVS bajo la clave `"joya/app_id"` ([`src/flash_memory.c`](../../src/flash_memory.c) líneas `4` y `263–289`). Dieciséis bytes en `0x00` representan ausencia de vinculación (`is_app_id_empty() == true`). En cada conexión BLE, tras habilitar CCC en `TX`, el cliente escribe los 16 bytes en `RX_AUTH` (`...5101`): si `is_app_id_empty()`, Joya los guarda y responde `COMMAND_ACK` (`0x05`); si ya existía `APP_ID`, compara con `check_app_id()` (`memcmp`) devolviendo `0x05` (`ACK`) o `0x06` (`NACK`). Además, `joya_app_id` actúa como etiqueta de propiedad (`pending_routine_owner`) sobre `joya/routine`.
+- **Aplicación en Joya:** Almacenado en RAM en `uint8_t joya_app_id[16]` y persistido en NVS bajo la clave `"joya/app_id"` ([`src/flash_memory.c`](../../src/flash_memory.c)). Dieciséis bytes en `0x00` representan ausencia de vinculación (`is_app_id_empty() == true`). En cada conexión BLE, el cliente escribe los 16 bytes en `RX_AUTH` (`...5101`) (normalmente tras habilitar CCC en `TX`, aunque también se acepta antes difiriendo el `0x05` vía `auth_ack_pending`): si `is_app_id_empty()`, Joya los guarda, vibra `HAPTICS_PATTERN_ACK_CONNECTION` y responde `COMMAND_ACK` (`0x05`); si ya existía `APP_ID`, compara con `check_app_id()` (`memcmp`) devolviendo `0x05` (`ACK` silencioso) o `0x06` (`NACK`). Además, `joya_app_id` actúa como etiqueta de propiedad (`pending_routine_owner`) sobre `"joya/routine_event"`.
 
 ### `Bonded Disconnected` (`STATE_BONDED_DISCONNECTED`)
 - **Definición estándar (dominio Joya):** Estado de la FSM para un dispositivo que **ya posee un `APP_ID` válido registrado** pero no mantiene actualmente una conexión BLE activa. *(Nota terminológica importante: el término `"Bonded"` en el código de Joya refiere a la vinculación lógica por `APP_ID` en NVS, **no** a un *Bonding* criptográfico SMP de la especificación Bluetooth).*
-- **Aplicación en Joya:** Definido en [`include/app_state.h`](../../include/app_state.h) (línea `29`) y gestionado en [`src/app_state.c`](../../src/app_state.c) (líneas `468`, `551`, `601`, `608`, `621`, `752`, `856`, `999–1011`). En este estado Joya anuncia simultáneamente paquetes conectables con el nombre personalizado (`"Joya"` o `"Joya de <Nombre>"`) y el `BLE_IBEACON_CONNECTION` sin timeout de cierre, esperando la reconexión automática del teléfono.
+- **Aplicación en Joya:** Definido en [`include/app_state.h`](../../include/app_state.h) (línea `29`) y gestionado en [`src/app_state.c`](../../src/app_state.c). En este estado Joya anuncia simultáneamente paquetes conectables con el nombre personalizado (`"Joya"` o `"Joya de <Nombre>"`) y el `BLE_IBEACON_CONNECTION` sin timeout de cierre, esperando la reconexión automática del teléfono.
 
 ### `Critical Idle` (`critical_idle`)
-- **Definición estándar (dominio Joya):** Submodo protector de reposo por agotamiento energético alcanzado cuando el monitor SAADC confirma **Nivel 2 de batería (`<= 2900 mV`)** sin transferencia OTA activa ni ventana crítica abierta.
-- **Aplicación en Joya:** Activado por `enter_critical_idle()` ([`src/app_state.c`](../../src/app_state.c) líneas `135–148`), que fija `critical_idle = true`, inhibe toda vibración háptica (`haptics_set_allowed(false)`), deshabilita OTA, cancela reintentos, corta la conexión BLE vigente y coloca la FSM en `STATE_UNPAIRED` con `suspended_idle = true`. Solo se abandona si la batería se recupera por encima de `2950 mV` (`BATTERY_LEVEL_2_MV + 50 mV`) y la usuaria pulsa `EV_BTN_2_PULSE` (o al abrir temporalmente la `Critical Window`).
+- **Definición estándar (dominio Joya):** Submodo protector de reposo por agotamiento energético alcanzado cuando el monitor SAADC confirma **Nivel 2 de batería (`<= 3400 mV`)** sin transferencia OTA activa ni ventana crítica abierta.
+- **Aplicación en Joya:** Activado por `enter_critical_idle()` ([`src/app_state.c`](../../src/app_state.c)), que fija `critical_idle = true`, inhibe toda vibración háptica (`haptics_set_allowed(false)`), deshabilita OTA, cancela reintentos, corta la conexión BLE vigente y coloca la FSM en `STATE_UNPAIRED` con `suspended_idle = true`. Se abandona si la batería se recupera por encima de `3450 mV` (`BATTERY_LEVEL_2_MV + 50 mV`) —despertando automáticamente a `STATE_BONDED_DISCONNECTED` si `is_in_emergency()`, o al pulsar `EV_BTN_2_PULSE`— o temporalmente al abrir la `Critical Window` (`EV_BTN_2_PULSE` o `EV_BTN_EMERGENCY`).
 
 ### `Critical Window` (`critical_window_open`)
-- **Definición estándar (dominio Joya):** Ventana temporal de gracia de **5 minutos** (`CRITICAL_WINDOW_MS = 300000 ms`, [`src/app_state.c`](../../src/app_state.c) línea `20`) que suspende transitoriamente el apagado por batería crítica Nivel 2 para permitir una reconexión de emergencia o la confirmación de una imagen OTA en modo *Test*.
-- **Aplicación en Joya:** Se abre mediante `start_critical_window()` (líneas `177–194`) cuando la usuaria pulsa **dos clics (`EV_BTN_2_PULSE`)** estando en Nivel 2 (`<= 2900 mV`), o durante `EV_BOOT_TEST_SETUP_REQUEST` (línea `413`). Al expirar `critical_window_work` (`EV_CRITICAL_WINDOW_TIMEOUT`), si `battery_level == 2` y no hay carga OTA en curso, el dispositivo regresa automáticamente a `enter_critical_idle()`.
+- **Definición estándar (dominio Joya):** Ventana temporal de gracia de **5 minutos** (`CRITICAL_WINDOW_MS = 300000 ms`, [`src/app_state.c`](../../src/app_state.c)) que suspende transitoriamente el apagado por batería crítica Nivel 2 para permitir una reconexión de emergencia o la confirmación de una imagen OTA en modo *Test*.
+- **Aplicación en Joya:** Se abre mediante `start_critical_window()` cuando la usuaria pulsa **dos clics (`EV_BTN_2_PULSE`)** o **tres o más clics (`EV_BTN_EMERGENCY`)** estando en Nivel 2 (`<= 3400 mV`), o durante `EV_BOOT_TEST_SETUP_REQUEST`. Al expirar `critical_window_work` (`EV_CRITICAL_WINDOW_TIMEOUT`), si `battery_level == 2` y no hay carga OTA en curso, el dispositivo regresa automáticamente a `enter_critical_idle()`.
 
 ### `Emergency Phase` (`emergency_phase_t`)
 - **Definición estándar (dominio Joya):** Autómata persistente de 3 estados ortogonal a `current_state` que modela el ciclo de vida extremo a extremo de una alerta de emergencia desde su disparo físico hasta su cierre explícito por la aplicación.
 - **Aplicación en Joya:** Declarado en [`include/emergency_phase.h`](../../include/emergency_phase.h), implementado en [`src/emergency_phase.c`](../../src/emergency_phase.c) y persistido como `1 byte` en `"joya/emergency"`:
   - `EMERGENCY_NONE (0)`: Operación normal (`is_in_emergency() == false`).
   - `EMERGENCY_PENDING_ACK (1)`: Disparada por `EV_BTN_EMERGENCY` (`3+ clics`); requiere notificar `COMMAND_EMERGENCY` (`0x04`) con backoff `1, 2, 5, 10, 30, 30... s` hasta recibir `0x41` (`COMMAND_ACK_EMERGENCY`), incluso a través de desconexiones o reinicios.
-  - `EMERGENCY_ACKED (2)`: La app acusó recibo (`0x41`); se detienen las retransmisiones de `0x04`, pero la emergencia **sigue activa** (`is_in_emergency() == true`: habilita `0x43` `FOLLOW_ME` y suprime rutinas y `0x44` `FRIEND_EMERGENCY`) hasta recibir `0x42` (`COMMAND_STOP_EMERGENCY`) o ejecutar un nuevo triple clic (que vuelve a `1`).
+  - `EMERGENCY_ACKED (2)`: La app acusó recibo (`0x41`); se detienen las retransmisiones de `0x04`, pero la emergencia **sigue activa** (`is_in_emergency() == true`: habilita `0x43` `FOLLOW_ME`, mantiene `0x45` `FRIEND_ROUTINE` y suprime rutinas locales `1 clic` y `0x44` `FRIEND_EMERGENCY`) hasta recibir `0x42` (`COMMAND_STOP_EMERGENCY`) o ejecutar un nuevo triple clic (que vuelve a `1`).
 
 ```mermaid
 stateDiagram-v2
@@ -297,27 +297,27 @@ stateDiagram-v2
     EMERGENCY_ACKED --> EMERGENCY_NONE : "EMERGENCY_STOP (cmd 0x42) o Factory Reset"
 ```
 
-### `Pending Routine` (`joya/routine`)
-- **Definición estándar (dominio Joya):** Registro persistente de un único slot que almacena el último comando de rutina (`0x02` `COMMAND_ROUTINE` por 1 clic corto o `0x03` `COMMAND_END_ROUTINE` por pulsación de `0,5..5 s`) generado cuando Joya no disponía de sesión autenticada activa (o falló el envío inmediato), ligado criptográfica/lógicamente al `APP_ID` propietario.
-- **Aplicación en Joya:** Introducido en `c1128e5` mediante [`include/pending_routine.h`](../../include/pending_routine.h) y [`src/flash_memory.c`](../../src/flash_memory.c) (`storage_save_pending_routine()`, líneas `146–185`). Guarda `17 bytes` (`[cmd, owner_app_id[0..15]]`) en `"joya/routine"`. No forma cola histórica: un `0x03` reemplaza a un `0x02` previo y viceversa (`pending_routine_next()`). Al autenticar (`send_pending_after_auth()`, [`src/app_state.c`](../../src/app_state.c) línea `251`), si no hay emergencia activa, transmite el byte y escribe un `Tombstone` (`0x00`).
+### `Routine Delivery` / `Pending Routine Event` (`joya/routine_event`)
+- **Definición estándar (dominio Joya):** Máquina de entrega *at-least-once* de un único slot que gestiona el evento de rutina *stateless* (`COMMAND_ROUTINE = 0x02` disparado por `1 clic` `< 5 s`), persistido y vinculado al `APP_ID` propietario hasta recibir confirmación explícita `COMMAND_ROUTINE_ACK` (`0x46`) de la aplicación.
+- **Aplicación en Joya:** Implementado en `v2.4.0` mediante [`include/routine_delivery.h`](../../include/routine_delivery.h) (`routine_delivery_t`), [`src/app_state.c`](../../src/app_state.c) y [`src/flash_memory.c`](../../src/flash_memory.c) (`storage_save_pending_routine_event()`). Guarda `17 bytes` (`[0xA2, owner_app_id[0..15]]`) en `"joya/routine_event"`. En sesión autenticada transmite `0x02` y lo repite cada `ROUTINE_REPEAT_INTERVAL_MS = 5000 ms` (`auth_delivery_retry_work`) hasta recibir `0x46` (momento en que graba el `Tombstone` `0x00`), deduplicando pulsaciones adicionales `1 clic` intermedias (que solo vibran localmente). Cualquier registro legacy `"joya/routine"` en Flash se ignora en el arranque y se elimina en `storage_factory_reset()`.
 
 ### `Session Epoch` (`diagnostics_session_epoch`)
 - **Definición estándar (dominio Joya):** Contador monotónico de 32 bits que identifica unívocamente cada ciclo individual de conexión BLE para descartar notificaciones asíncronas encoladas durante una sesión anterior ya cerrada.
-- **Aplicación en Joya:** Definido en [`src/ble_driver.c`](../../src/ble_driver.c) (línea `148`, inicializado en `1`) e incrementado bajo `conn_mutex` tanto en `on_connected()` (línea `231`) como en `on_disconnected()` (línea `255`). `diagnostics_work_handler()` pasa el `session` capturado a `ble_diagnostics_notify_for_session()`, que aborta el envío si `session != diagnostics_session_epoch`, garantizando que un error `0xEx` jamás se entregue a una conexión posterior.
+- **Aplicación en Joya:** Definido en [`src/ble_driver.c`](../../src/ble_driver.c) (inicializado en `1`) e incrementado bajo `conn_mutex` tanto en `on_connected()` como en `on_disconnected()`. Tanto `diagnostics_work_handler()` como `haptics_diagnostic_finish()` verifican `session` con `ble_diagnostics_notify_for_session()`, que aborta el envío si `session != diagnostics_session_epoch`, garantizando que un error `0xEx` o un resultado `0xA1` jamás se entregue a una conexión posterior.
 
 ### `Setup Mode` (`STATE_SETUP_MODE`)
 - **Definición estándar (dominio Joya):** Ventana activa de descubrimiento y emparejamiento/reconexión iniciada explícitamente por la usuaria (doble clic `EV_BTN_2_PULSE` desde reposo), por emergencia sin vínculo previo o por el arranque de una imagen OTA *Test*.
-- **Aplicación en Joya:** En `start_setup_from_idle()` ([`src/app_state.c`](../../src/app_state.c) líneas `165–175`), reproduce `HAPTICS_PATTERN_SETUP_MODE`, anuncia `"Joya Setup"` (si `is_app_id_empty()`) o el nombre guardado + iBeacon (si ya tenía `APP_ID`) y arranca el temporizador `connection_timeout_work` de `90 segundos` (`BLE_SETUP_TIMEOUT_MS`), volviendo a `STATE_UNPAIRED` con radio apagada si nadie conecta en ese plazo.
+- **Aplicación en Joya:** En `start_setup_from_idle()` ([`src/app_state.c`](../../src/app_state.c)), reproduce `HAPTICS_PATTERN_SETUP_MODE`, anuncia `"Joya Setup"` (si `is_app_id_empty()`) o el nombre guardado + iBeacon (si ya tenía `APP_ID`) y arranca el temporizador `connection_timeout_work` de `90 segundos` (`BLE_SETUP_TIMEOUT_MS`), volviendo a `STATE_UNPAIRED` con radio apagada si nadie conecta en ese plazo.
 
 ### `Suspended Idle` (`suspended_idle`)
-- **Definición estándar (dominio Joya):** Modo de reposo lógico profundo en RAM donde la radio BLE (tanto conectable como iBeacon), los reintentos de emergencia y el servicio OTA están detenidos, manteniendo activos únicamente la interrupción GPIO del botón, el monitor de batería y el supervisor del watchdog.
-- **Aplicación en Joya:** Establecido por `enter_unpaired_idle()` ([`src/app_state.c`](../../src/app_state.c) línea `130`) tras completar la pulsación de suspensión (`5..15 s` + vibración `HAPTICS_PATTERN_SUSPEND`), tras entrar en `Critical Idle`, o si falla el borrado Flash de un Factory Reset. Filtra todos los eventos en `process_event()` (líneas `562–567`) excepto `EV_BTN_2_PULSE` (despertar) y la secuencia de Factory Reset (`15 s`).
+- **Definición estándar (dominio Joya):** Modo de reposo lógico profundo en RAM donde la radio BLE (tanto conectable como iBeacon), los reintentos y el servicio OTA están detenidos, manteniendo activos únicamente la interrupción GPIO del botón, el monitor de batería y el supervisor del watchdog.
+- **Aplicación en Joya:** Establecido por `enter_unpaired_idle()` ([`src/app_state.c`](../../src/app_state.c)) tras completar la pulsación de suspensión (`5..15 s` + vibración `HAPTICS_PATTERN_SUSPEND`), tras entrar en `Critical Idle`, o si falla el borrado Flash de un Factory Reset. Filtra los eventos en `process_event()` excepto `EV_BTN_2_PULSE` (despertar manual), `EV_BTN_EMERGENCY` (`3+ clics`, que despierta directamente o abre `start_critical_window()` en Nivel 2) y la secuencia de Factory Reset (`15 s`).
 
 ### `Tombstone` (Lápida de Invalidación)
 - **Definición estándar:** Registro centinela corto escrito en un sistema de almacenamiento *append-only* / log-estructurado para marcar explícitamente como borrado o invalidado un valor previo sin necesidad de borrar físicamente el sector completo de Flash.
 - **Aplicación en Joya:** Utilizado en dos capas:
-  1. **Nivel aplicación (`joya/routine`):** `storage_save_pending_routine(0)` escribe un registro explícito de **`1 byte` con valor `0x00`** en `"joya/routine"` ([`src/flash_memory.c`](../../src/flash_memory.c) líneas `173–178`). Al disparar una emergencia (`EV_BTN_EMERGENCY`, [`src/app_state.c`](../../src/app_state.c) líneas `722–726`) o recibir `0x42` (`STOP_EMERGENCY`), este tombstone se comitea **antes** de cambiar la fase de emergencia; así, incluso tras un corte eléctrico o un rollback OTA, una rutina vieja nunca puede resucitar. Además, si falla la escritura Flash del tombstone, la bandera `pending_routine_dirty = true` impide exponer datos obsoletos.
-  2. **Nivel NVS interno (`settings_delete`):** En `storage_factory_reset()`, `settings_delete()` graba en NVS una entrada ATE de longitud `0` que anula las versiones previas de cada clave.
+  1. **Nivel aplicación (`joya/routine_event`):** `storage_save_pending_routine_event(false)` escribe un registro explícito de **`1 byte` con valor `0x00`** en `"joya/routine_event"` ([`src/flash_memory.c`](../../src/flash_memory.c)). Al recibir `0x46` (`COMMAND_ROUTINE_ACK`), disparar una emergencia (`EV_BTN_EMERGENCY`) o recibir `0x42` (`STOP_EMERGENCY`), este tombstone invalida el evento pendiente para que tras un corte eléctrico o rollback OTA una rutina vieja nunca pueda resucitar (además de validarse en el arranque `!is_in_emergency()` y `owner == joya_app_id`).
+  2. **Nivel NVS interno (`settings_delete`):** En `storage_factory_reset()`, `settings_delete()` graba en NVS entradas ATE de longitud `0` que anulan las 5 claves (`joya/routine`, `joya/routine_event`, `joya/app_id`, `joya/emergency` y `joya/name`).
 
 ---
 
@@ -331,7 +331,7 @@ stateDiagram-v2
 
 ### `ATE` (Allocation Table Entry)
 - **Definición estándar:** Descriptor compacto de **`8 bytes`** empleado internamente por el subsistema `NVS` de Zephyr al final de cada sector Flash (creciendo desde el final del sector hacia el inicio, al encuentro de los datos que crecen desde el offset `0`). Contiene el ID numérico de 16 bits, el offset de los datos dentro del sector (`16 bits`), la longitud (`16 bits`), un byte de reserva y un **`CRC-8`** de integridad.
-- **Aplicación en Joya:** El backend `Settings-NVS` asigna dos entradas NVS por cada clave lógica (`"joya/app_id"`, `"joya/emergency"`, `"joya/routine"`, `"joya/name"`): una para el nombre ASCII de la clave y otra para su valor binario. Si un corte de batería corrompe una escritura a medias, el `CRC-8` del `ATE` falla al reiniciar (`settings_load()`) y NVS ignora automáticamente el fragmento corrupto recuperando el `ATE` válido inmediatamente anterior.
+- **Aplicación en Joya:** El backend `Settings-NVS` asigna dos entradas NVS por cada clave lógica activa (`"joya/app_id"`, `"joya/emergency"`, `"joya/routine_event"`, `"joya/name"`): una para el nombre ASCII de la clave y otra para su valor binario. Si un corte de batería corrompe una escritura a medias, el `CRC-8` del `ATE` falla al reiniciar (`settings_load()`) y NVS ignora automáticamente el fragmento corrupto recuperando el `ATE` válido inmediatamente anterior.
 
 ### `Erase Page` (Borrado de Página Flash)
 - **Definición estándar:** Única operación física capaz de restaurar bits `0` de vuelta a `1` (`0xFF`) en una memoria Flash NOR, aplicable exclusivamente sobre bloques completos de hardware (páginas/sectores), nunca sobre bytes aislados.
@@ -343,11 +343,11 @@ stateDiagram-v2
 
 ### `Garbage Collection` (`nvs_gc`)
 - **Definición estándar:** Proceso de compactación en sistemas log-estructurados que se ejecuta cuando el sector activo de escritura se llena: copia únicamente la versión vigente más reciente de cada clave viva hacia un sector libre reservado (*scratch/GC sector*) y a continuación ejecuta un `Erase Page` sobre el sector antiguo agotado.
-- **Aplicación en Joya:** De las `6` páginas físicas (`24 KiB`) de `storage_partition`, NVS utiliza **`5` sectores (`20 KiB`) para almacenamiento rotativo y reserva `1` sector (`4 KiB`) exclusivamente para `nvs_gc()`**. Como `settings_save_one()` evita escribir en Flash si el valor nuevo es idéntico al ya almacenado (verificado también en RAM para rutinas en [`src/flash_memory.c`](../../src/flash_memory.c) línea `158`), la frecuencia de `nvs_gc()` en uso normal es muy baja; sin embargo, cuando ocurre durante `on_name_write()`, su latencia de `~85 ms` e impacto de pila recaen sobre el hilo que invocó la escritura (véase **LIM-08** en [23_known_limitations.md](23_known_limitations.md)).
+- **Aplicación en Joya:** De las `6` páginas físicas (`24 KiB`) de `storage_partition`, NVS utiliza **`5` sectores (`20 KiB`) para almacenamiento rotativo y reserva `1` sector (`4 KiB`) exclusivamente para `nvs_gc()`**. Como `settings_save_one()` evita escribir en Flash si el valor nuevo es idéntico al ya almacenado (verificado también en RAM para eventos de rutina en [`src/flash_memory.c`](../../src/flash_memory.c)), la frecuencia de `nvs_gc()` en uso normal es muy baja; sin embargo, cuando ocurre durante `on_name_write()`, su latencia de `~85 ms` e impacto de pila recaen sobre el hilo que invocó la escritura (véase **LIM-08** en [23_known_limitations.md](23_known_limitations.md)).
 
 ### `Wear Leveling` (Nivelación de Desgaste)
 - **Definición estándar:** Distribución circular uniforme de los ciclos de programación y borrado entre todas las páginas físicas disponibles de una partición Flash para evitar que una sola página alcance prematuramente el límite de fatiga de óxido (`10.000` borrados) y falle antes que el resto.
-- **Aplicación en Joya:** Provisto automáticamente por la rotación en anillo de `NVS` a lo largo de los `6` sectores de `storage_partition`, multiplicando por `6×` la vida útil frente a una página estática (~`60.000` ciclos completos de llenado de sector, equivalentes a millones de actualizaciones pequeñas de `joya/emergency` o `joya/routine`).
+- **Aplicación en Joya:** Provisto automáticamente por la rotación en anillo de `NVS` a lo largo de los `6` sectores de `storage_partition`, multiplicando por `6×` la vida útil frente a una página estática (~`60.000` ciclos completos de llenado de sector, equivalentes a millones de actualizaciones pequeñas de `joya/emergency` o `joya/routine_event`).
 
 ### `Write Word` (Programación de Palabra de 32 bits)
 - **Definición estándar:** Unidad mínima de escritura física del controlador `NVMC` en la familia `nRF52`: palabra de **`4 bytes` (`32 bits`) alineada a múltiplo de 4**, con tiempo típico de programación de `~41 µs` (máximo `~338 µs`).
@@ -377,9 +377,9 @@ $$V_{\text{ADC}} = \text{raw} \times \frac{V_{\text{ref}}}{G \cdot 2^{12}} = \te
 
 ### `Hysteresis` (Histéresis de Recuperación)
 - **Definición estándar:** Separación intencional entre el umbral de entrada a un estado y el umbral de salida del mismo estado para suprimir oscilaciones rápidas (*chattering*) provocadas por ruido de medición o relajación transitoria de la fuente alrededor del punto de corte.
-- **Aplicación en Joya:** Definida como `BATTERY_HYSTERESIS_MV = 50` en [`include/battery.h`](../../include/battery.h) (línea `16`) y aplicada unilateralmente al subir de nivel en `battery_classify()` ([`src/battery.c`](../../src/battery.c) líneas `110–130`), sumada además a una votación de **5 sobre 6 muestras** (`BATTERY_VERIFY_MIN_VOTES` / `BATTERY_VERIFY_SAMPLES`):
-  - Caer a `LEVEL_1` exige `<= 3000 mV`, pero volver de `LEVEL_1` a `NORMAL` exige **`> 3050 mV`**.
-  - Caer a `LEVEL_2` exige `<= 2900 mV`, pero subir de `LEVEL_2` a `LEVEL_1` exige **`> 2950 mV`**.
+- **Aplicación en Joya:** Definida como `BATTERY_HYSTERESIS_MV = 50` en [`include/battery.h`](../../include/battery.h) (línea `14`) y aplicada unilateralmente al subir de nivel en `battery_classify()` ([`src/battery.c`](../../src/battery.c)), sumada además a una votación de **5 sobre 6 muestras** (`BATTERY_VERIFY_MIN_VOTES` / `BATTERY_VERIFY_SAMPLES`):
+  - Caer a `LEVEL_1` exige `<= 3500 mV`, pero volver de `LEVEL_1` a `NORMAL` exige **`> 3550 mV`**.
+  - Caer a `LEVEL_2` exige `<= 3400 mV`, pero subir de `LEVEL_2` a `LEVEL_1` exige **`> 3450 mV`**.
 
 ### `Internal Reference` (`ADC_REF_INTERNAL`)
 - **Definición estándar:** Fuente de tensión bandgap interna estabilizada del bloque `SAADC` del `nRF52832` con valor nominal **`0,6 V`** (±`1,5 %`–`3 %`), independiente de las fluctuaciones de la tensión de alimentación `VDD` del microcontrolador.
@@ -392,8 +392,8 @@ $$V_{\text{ADC}} = \text{raw} \times \frac{V_{\text{ref}}}{G \cdot 2^{12}} = \te
 *(Profundización en [13_haptic_system.md](13_haptic_system.md)).*
 
 ### `DRV2605`
-- **Definición estándar:** Controlador háptico integrado de Texas Instruments con interfaz I2C, puente H diferencial de salida, biblioteca ROM de más de 100 formas de onda inmersivas, modo de reproducción directa *Real-Time Playback* (`RTP`) y soporte tanto para motores `ERM` como actuadores `LRA`.
-- **Aplicación en Joya:** Controlado en [`src/haptics.c`](../../src/haptics.c) sobre `i2c0` (`100 kHz`), sondeando automáticamente en `haptics_init()` las direcciones de 7 bits `0x5A` (`DRV2605_I2C_ADDR_LOW`, estándar de TI) y `0x5B` (`DRV2605_I2C_ADDR_HIGH`, variante/placa alternativa) y gobernando su habilitación física con el GPIO `P0.07` (`haptic_en_gpios`).
+- **Definición estándar:** Controlador háptico integrado de Texas Instruments con interfaz I2C, puente H diferencial de salida, biblioteca ROM de más de 100 formas de onda inmersivas, modo de reproducción directa *Real-Time Playback* (`RTP`), autodiagnóstico de impedancia del actuador (`DIAGNOSTIC = 0x06`) y soporte tanto para motores `ERM` como actuadores `LRA`.
+- **Aplicación en Joya:** Controlado en [`src/haptics.c`](../../src/haptics.c) sobre `i2c0` (`100 kHz`), sondeando automáticamente en `haptics_init()` las direcciones de 7 bits `0x5A` (`DRV2605_I2C_ADDR_LOW`, estándar de TI) y `0x5B` (`DRV2605_I2C_ADDR_HIGH`, variante/placa alternativa), gobernando su habilitación física con el GPIO `P0.07` (`haptic_en_gpios`) y permitiendo autodiagnóstico bajo demanda mediante `0x72` (`COMMAND_HAPTIC_DIAGNOSTIC` → `0xA1 RR SS`).
 
 ### `ERM` (Eccentric Rotating Mass)
 - **Definición estándar:** Micromotor de corriente continua con un contrapeso excéntrico acoplado a su eje cuya frecuencia y amplitud de vibración aumentan conjuntamente al incrementar la tensión media aplicada (PWM), caracterizado por un tiempo de arranque mecánico de `~30–80 ms`.
@@ -405,7 +405,7 @@ $$V_{\text{ADC}} = \text{raw} \times \frac{V_{\text{ref}}}{G \cdot 2^{12}} = \te
 
 ### `NBM5100A`
 - **Definición estándar:** Integrado * Coin Cell Battery Life Booster* de Nexperia (esclavo I2C `0x2E`) que carga de forma lenta y controlada un capacitor de almacenamiento a baja corriente para entregar picos elevados de potencia regulada en su pin `VDH` (o puentear `VDH` a `VBT` en modo *bypass*), protegiendo baterías de alta impedancia interna frente a caídas de tensión.
-- **Aplicación en Joya:** Empleado activamente en revisiones tempranas del proyecto (`v1.0`–`v1.2`), pero **retirado del flujo activo en `c1128e5`** (no figura en Devicetree ni se llama en el arranque). Su único vestigio en el repositorio es la función estática no invocada `nbm_bypass_init()` en [`src/haptics.c`](../../src/haptics.c) (líneas `465–479`).
+- **Aplicación en Joya:** Empleado activamente en revisiones tempranas del proyecto (`v1.0`–`v1.2`), pero **retirado del flujo activo en `v2.4.0`** (no figura en Devicetree ni se llama en el arranque). Su único vestigio en el repositorio es la función estática no invocada `nbm_bypass_init()` en [`src/haptics.c`](../../src/haptics.c).
 
 ### `OD_CLAMP` (Overdrive Voltage Clamp — Registro `0x17`)
 - **Definición estándar:** Registro de protección de 8 bits del `DRV2605` que fija el techo absoluto de tensión pico permitida en los terminales del actuador. En modo **ERM Open-Loop**, la tensión máxima de salida obedece la ecuación de hoja de datos:
@@ -420,7 +420,7 @@ $$V_{\text{ERM, clamp}} \approx \text{OD\_CLAMP} \times 21{,}96\text{ mV}$$
 
 ### `RTP` (Real-Time Playback — Modo `0x05`)
 - **Definición estándar:** Modo de control directo del `DRV2605` (`DRV2605_MODE_RTP = 0x05` en registro `0x01`) en el cual el microcontrolador anfitrión actualiza dinámicamente la amplitud instantánea del motor escribiendo en el registro `DRV2605_REG_RTP_INPUT` (`0x02`), gobernando desde software la cadencia temporal de encendido y pausa.
-- **Aplicación en Joya:** Mecanismo utilizado por los **9 patrones hápticos activos** de Joya (`pattern_setup_mode`, `pattern_ack_connection`, `pattern_routine_start`, `pattern_routine_cancel`, `pattern_emergency_start`, `pattern_follow_me`, `pattern_friend_emergency`, `pattern_factory_reset` y `pattern_suspend` en [`src/haptics.c`](../../src/haptics.c) líneas `59–128`), alternando `HAPTIC_RTP_INTENSITY = 100` (~`78,7 %` de `127`, equivalente a $\approx 1{,}97\text{ V}$ sobre el motor) y `0` mediante `haptics_pattern_work`.
+- **Aplicación en Joya:** Mecanismo utilizado por los **8 patrones hápticos activos** de Joya (`pattern_setup_mode`, `pattern_routine`, `pattern_emergency`, `pattern_friend_msg`, `pattern_friend_emergency`, `pattern_suspend`, `pattern_factory_reset` y `pattern_ack_connection` en [`src/haptics.c`](../../src/haptics.c)), alternando `HAPTIC_RTP_INTENSITY = 127` (`100 %` de `127`, equivalente al techo completo de `OD_CLAMP` $\approx 2{,}50\text{ V}$ sobre el motor) y `0` mediante `haptics_pattern_work`.
 
 ### `VDHHIZ` (VDH High-Impedance Bit)
 - **Definición estándar:** Bit 4 (`0x10`) del registro de configuración `SET2` (`0x0A`) del integrado `NBM5100A`: cuando vale `1` (valor por defecto tras reset), la salida `VDH` permanece desconectada en alta impedancia mientras el booster está inactivo; cuando se limpia a `0` con el booster apagado, un interruptor interno conecta `VDH` directamente a `VBT` (*bypass* pasivo).
@@ -458,7 +458,7 @@ Offset relativo 0x00000                                                         
 
 ### `Image Header`
 - **Definición estándar:** Estructura binaria inicial de una imagen firmada para `MCUboot` (`struct image_header`, `32 bytes` efectivos más relleno `header_size`, típicamente `0x200 = 512 B` para alinear la tabla de vectores `VTOR` de Cortex-M), que contiene el número mágico `0x96f3b83d`, tamaño de cabecera, tamaño del payload (`ih_img_size`), flags y tupla de versión (`major.minor.revision+build_num`).
-- **Aplicación en Joya:** Generada en el build a partir del archivo [`VERSION`](../../VERSION) (`2.3.1+0` en el árbol actual) y verificada por `MCUboot` antes de saltar a la aplicación (`CONFIG_ROM_START_OFFSET` desplazado automáticamente por `sysbuild`).
+- **Aplicación en Joya:** Generada en el build a partir del archivo [`VERSION`](../../VERSION) (`2.4.0+0` en el árbol actual) y verificada por `MCUboot` antes de saltar a la aplicación (`CONFIG_ROM_START_OFFSET` desplazado automáticamente por `sysbuild`).
 
 ### `image_ok`
 - **Definición estándar:** Campo bandera en el `Image Trailer` (`0xFF` = sin confirmar / pendiente de prueba; `0x01` = confirmada permanentemente) que materializa el contrato de confirmación transaccional entre la aplicación recién actualizada y `MCUboot`.
@@ -509,16 +509,16 @@ Offset relativo 0x00000                                                         
 ### `ACK` / `NACK` (Acknowledgement / Negative Acknowledgement)
 - **Definición estándar:** Señales explícitas de control de protocolo en capa de aplicación mediante las cuales el receptor confirma que un mensaje fue validado y procesado (`ACK`) o informa que fue rechazado (`NACK`), independientemente de los acuses de capa de enlace radioeléctrica.
 - **Aplicación en Joya:** Implementados en [`include/app_comm.h`](../../include/app_comm.h) y [`src/app_state.c`](../../src/app_state.c) sobre dos sentidos:
-  - **Joya → App (`TX ...5001`):** `COMMAND_ACK` (`0x05`) confirma autenticación válida de `APP_ID` y la ejecución de `0x41`, `0x42`, `0x43` y `0x44`; `COMMAND_NACK` (`0x06`) rechaza un `APP_ID` incorrecto. (Los comandos OTA `0x70`/`0x71` no emiten `0x05`).
-  - **App → Joya (`RX ...5002`):** `COMMAND_ACK_EMERGENCY` (`0x41`) confirma que el smartphone recibió y procesó `COMMAND_EMERGENCY` (`0x04`), deteniendo la escalera de retransmisiones `1..30 s` y pasando `joya/emergency` a `EMERGENCY_ACKED`.
+  - **Joya → App (`TX ...5001`):** `COMMAND_ACK` (`0x05`) confirma autenticación válida de `APP_ID` y la ejecución de `0x41`, `0x42`, `0x43` y `0x44`; `COMMAND_NACK` (`0x06`) rechaza un `APP_ID` incorrecto. (Los comandos `0x45`, `0x46` y `0x70..0x73` no emiten `0x05`).
+  - **App → Joya (`RX ...5002`):** `COMMAND_ACK_EMERGENCY` (`0x41`) confirma que el smartphone recibió y procesó `COMMAND_EMERGENCY` (`0x04`) pasando `joya/emergency` a `EMERGENCY_ACKED`, y `COMMAND_ROUTINE_ACK` (`0x46`) confirma la recepción de `COMMAND_ROUTINE` (`0x02`) limpiando `joya/routine_event`.
 
 ### `At-least-once` (Entrega Al Menos Una Vez)
 - **Definición estándar:** Garantía de entrega confiable en sistemas distribuidos según la cual el emisor conserva el estado del mensaje en memoria persistente y lo retransmite periódicamente hasta recibir un `ACK` explícito de aplicación del receptor, asegurando que ningún fallo de red o reinicio provoque la pérdida del evento, a cambio de que el receptor pueda recibir duplicados y deba manejarlos de manera **idempotente**.
-- **Aplicación en Joya:** Semántica implementada estrictamente para **alertas de emergencia (`COMMAND_EMERGENCY = 0x04`)**: persistidas en `"joya/emergency"` (`EMERGENCY_PENDING_ACK`) y reenviadas con backoff exponencial acotado (`1 s, 2 s, 5 s, 10 s, 30 s, 30 s...`) en cada sesión autenticada hasta recibir `0x41` (`ACK`) o `0x42` (`STOP`).
+- **Aplicación en Joya:** Semántica implementada tanto para **alertas de emergencia (`COMMAND_EMERGENCY = 0x04`)** —persistidas en `"joya/emergency"` (`EMERGENCY_PENDING_ACK`) y reenviadas con backoff `1, 2, 5, 10, 30, 30... s` hasta recibir `0x41` o `0x42`— como para **eventos de rutina (`COMMAND_ROUTINE = 0x02`)** en `v2.4.0` —persistidos en `"joya/routine_event"` (`[0xA2, app_id]`) y repetidos cada `5 s` (`ROUTINE_REPEAT_INTERVAL_MS`) en cada sesión autenticada hasta recibir `0x46` (`COMMAND_ROUTINE_ACK`).
 
 ### `Best-effort` (Mejor Esfuerzo sin Garantía de Entrega)
 - **Definición estándar:** Modalidad de transmisión liviana sin acuse de recibo de aplicación, sin cola de retransmisión y sin respaldo persistente: si el canal está disponible en ese instante el mensaje se envía una vez; si hay contención o desconexión se descarta para no comprometer ni bloquear las funciones críticas del sistema.
-- **Aplicación en Joya:** Aplicada deliberadamente a las notificaciones de errores en tiempo real de `DIAGNOSTICS` (`0xE1..0xE5` en [`src/diagnostics.c`](../../src/diagnostics.c)) y a las lecturas periódicas de tensión en mV (`BATTERY_MEASUREMENT` `...5302`). *(Las rutinas `0x02`/`0x03` ocupan un punto híbrido intermedio: se persisten en `joya/routine` mientras no haya conexión o falle `bt_gatt_notify()`, pero se dan por entregadas apenas `bt_gatt_notify()` retorna `0`, sin `ACK` de aplicación).*
+- **Aplicación en Joya:** Aplicada deliberadamente a las notificaciones de `DIAGNOSTICS` (`0xA0 MM`, `0xA1 RR SS` y `0xE1..0xE5` en [`src/diagnostics.c`](../../src/diagnostics.c)) y a las lecturas de tensión en mV (`BATTERY_MEASUREMENT` `...5302`).
 
 ### `CRV` (Counter Reload Value — Registro `NRF_WDT->CRV`)
 - **Definición estándar:** Registro de 32 bits del periférico Watchdog (`NRF_WDT`) de Nordic que define el número de ciclos del reloj de baja frecuencia (`32.768 Hz`) cargados en el contador descendente cada vez que se inicia o recarga el watchdog. El período físico hasta el reset hardware responde a la fórmula exacta del *Product Specification* del `nRF52832`:
@@ -555,7 +555,7 @@ $$T_{\text{WDT}} = \frac{\text{CRV} + 1}{32\,768\text{ Hz}}$$
 
 ### `Race Condition` (Condición de Carrera)
 - **Definición estándar:** Defecto de concurrencia donde el resultado funcional o la integridad de memoria dependen del orden relativo impredecible de entrelazamiento temporal entre dos contextos de ejecución que acceden a estado compartido, siendo al menos uno de los accesos una escritura sin sincronización suficiente.
-- **Aplicación en Joya:** Prevenida en las rutas críticas mediante `event_queue`, `conn_mutex`, `ota_mutex`, `battery_monitor_lock` (+ contador `monitor_generation`), `pending_lock` y variables `atomic_t`, pero documentada como riesgo residual en dos puntos específicos del commit `c1128e5`: el buffer estático `joya_name` leído sin mutex en `storage_get_name()` (**LIM-08**) y las variables internas / `k_work_sync` de [`src/haptics.c`](../../src/haptics.c) (**LIM-07**).
+- **Aplicación en Joya:** Prevenida en las rutas críticas mediante `event_queue`, `conn_mutex`, `ota_mutex`, `battery_monitor_lock` (+ contador `monitor_generation`), `pending_lock` y variables `atomic_t`, pero documentada como riesgo residual en dos puntos específicos de `v2.4.0`: el buffer estático `joya_name` leído sin mutex en `storage_get_name()` (**LIM-08**) y las variables internas / `k_work_sync` de [`src/haptics.c`](../../src/haptics.c) (**LIM-07**).
 
 ### `RR[0]` (Reload Request Register 0 — `NRF_WDT->RR[0]`)
 - **Definición estándar:** Primero de los hasta 8 canales independientes de petición de recarga del periférico `NRF_WDT` habilitados en la máscara `NRF_WDT->RREN`. Para reiniciar el contador regresivo al valor `CRV` ("alimentar" o *kick* al perro guardián), el software debe escribir el valor mágico exacto **`0x6E524635`** (`"nRF5"` en ASCII, `NRF_WDT_RR_VALUE`) en todos los registros `RR[i]` habilitados antes de que expire el plazo.
@@ -638,7 +638,7 @@ $$T_{\text{WDT}} = \frac{\text{CRV} + 1}{32\,768\text{ Hz}}$$
 | `OD_CLAMP` | Háptica ([24.10](#od_clamp-overdrive-voltage-clamp--registro-0x17)) | [`include/haptics.h`](../../include/haptics.h), [`src/haptics.c`](../../src/haptics.c) | [13_haptic_system.md](13_haptic_system.md) |
 | `Open-Loop` | Háptica ([24.10](#open-loop-drv2605_erm_open_loop)) | [`src/haptics.c`](../../src/haptics.c) | [13_haptic_system.md](13_haptic_system.md) |
 | `overlay` | Devicetree ([24.3](#overlay-devicetree-overlay)) | [`nrf52dk_nrf52832.overlay`](../../nrf52dk_nrf52832.overlay), [`nrf52dk_battery_adc.overlay`](../../nrf52dk_battery_adc.overlay) | [02_hardware_devicetree.md](02_hardware_devicetree.md) |
-| `Pending Routine` | Joya ([24.7](#pending-routine-joyaroutine)) | [`include/pending_routine.h`](../../include/pending_routine.h), [`src/flash_memory.c`](../../src/flash_memory.c) | [12_emergency_routines.md](12_emergency_routines.md), [15_flash_persistence.md](15_flash_persistence.md) |
+| `Routine Delivery` / `Pending Routine Event` | Joya ([24.7](#routine-delivery--pending-routine-event-joyaroutine_event)) | [`include/routine_delivery.h`](../../include/routine_delivery.h), [`src/flash_memory.c`](../../src/flash_memory.c) | [12_emergency_routines.md](12_emergency_routines.md), [15_flash_persistence.md](15_flash_persistence.md) |
 | `Peripheral Latency` | BLE ([24.5](#peripheral-latency-slave-latency)) | [`prj.conf`](../../prj.conf) | [07_ble_architecture.md](07_ble_architecture.md), [14_battery_power.md](14_battery_power.md) |
 | `PHY 1M/2M` | BLE ([24.5](#phy-1m2m)) | `build_joya/app/zephyr/.config` | [07_ble_architecture.md](07_ble_architecture.md) |
 | `pinctrl` | Devicetree ([24.3](#pinctrl-pin-control)) | [`boards/joya/joya_nrf52/joya_nrf52-pinctrl.dtsi`](../../boards/joya/joya_nrf52/joya_nrf52-pinctrl.dtsi) | [02_hardware_devicetree.md](02_hardware_devicetree.md) |
@@ -648,7 +648,7 @@ $$T_{\text{WDT}} = \frac{\text{CRV} + 1}{32\,768\text{ Hz}}$$
 | `prj.conf` | Kconfig ([24.4](#prjconf)) | [`prj.conf`](../../prj.conf) | [03_firmware_configuration.md](03_firmware_configuration.md) |
 | `Proximity UUID` | iBeacon ([24.6](#proximity-uuid)) | [`include/ble_driver.h`](../../include/ble_driver.h), [`src/ble_driver.c`](../../src/ble_driver.c) | [08_ibeacon.md](08_ibeacon.md) |
 | `Race Condition` | Confiabilidad ([24.12](#race-condition-condición-de-carrera)) | [`src/flash_memory.c`](../../src/flash_memory.c), [`src/haptics.c`](../../src/haptics.c) | [06_concurrency.md](06_concurrency.md), [23_known_limitations.md](23_known_limitations.md) |
-| `Region Monitoring` | iBeacon ([24.6](#region-monitoring)) | [`docs/IBEACON.md`](../../docs/IBEACON.md), [`src/ble_driver.c`](../../src/ble_driver.c) | [08_ibeacon.md](08_ibeacon.md), [21_use_cases.md](21_use_cases.md) |
+| `Region Monitoring` | iBeacon ([24.6](#region-monitoring)) | [`docs/otros/IBEACON.md`](../../docs/otros/IBEACON.md), [`src/ble_driver.c`](../../src/ble_driver.c) | [08_ibeacon.md](08_ibeacon.md), [21_use_cases.md](21_use_cases.md) |
 | `Rollback` | MCUboot / OTA ([24.11](#rollback-reversión-automática-de-imagen)) | [`src/test_image_guard.c`](../../src/test_image_guard.c), [`src/main.c`](../../src/main.c) | [16_ota_mcuboot.md](16_ota_mcuboot.md), [18_error_handling.md](18_error_handling.md) |
 | `RPA` | BLE ([24.5](#rpa-resolvable-private-address)) | `build_joya/app/zephyr/.config` | [17_security_privacy.md](17_security_privacy.md), [23_known_limitations.md](23_known_limitations.md) |
 | `RR[0]` | Confiabilidad ([24.12](#rr0-reload-request-register-0--nrf_wdt-rr0)) | [`src/wdt_guard.c`](../../src/wdt_guard.c) | [18_error_handling.md](18_error_handling.md) |

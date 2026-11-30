@@ -1,5 +1,3 @@
-> Nota de versión: la rutina actual se transmite exclusivamente como evento `0x02`, con ACK `0x46` y reintentos cada 5 s. El estado ON/OFF pertenece a la app. Las menciones posteriores a `0x03` y ausencia de ACK son históricas.
-
 # Joya connection iBeacon
 
 Joya emits the connection iBeacon alongside connectable advertising when an
@@ -18,13 +16,17 @@ The mobile app should monitor only this connection UUID, connect to Joya,
 enable command TX notifications, and authenticate with `APP_ID`. Pending
 commands are delivered over the existing GATT characteristic after that point.
 An emergency (`0x04`) is retried until the app sends ACK (`0x41`); STOP (`0x42`)
-retains its existing meaning. For a routine ON (`0x02`) or OFF (`0x03`), Joya
-retains only the latest pending command and treats a successful
-`bt_gatt_notify()` call as delivery. The app may miss a notification accepted
-by BLE if the link drops, or receive a duplicate after a reboot between the
-notification and clearing the persisted pending state. There is no routine ACK.
-The stored routine is tied to the APP_ID that generated it; a different APP_ID
-after factory reset or firmware rollback cannot receive the old command.
+retains its existing meaning. For routines, Joya does not track ON/OFF state: a
+valid single-press outside emergency queues a single pending routine event
+(`0x02`) and retries it every 5 s while authenticated until the app sends the
+1-byte routine ACK (`0x46`). Additional single presses while a routine event is
+still unacknowledged vibrate locally and coalesce into that same pending event,
+so the app must handle duplicate `0x02` notifications idempotently. If BLE
+notification fails or the link disconnects before `0x46`, the event remains
+pending and is persisted in `joya/routine_event` (`0xA2` plus the owning
+`APP_ID`); starting or stopping an emergency clears it, and the legacy
+`joya/routine` key is ignored on boot. A different `APP_ID` after factory reset
+cannot receive a routine event stored for a previous `APP_ID`.
 
 ## Validation with nRF Connect
 

@@ -7,7 +7,7 @@ The Diagnostics characteristic is in the existing Joya Configuration service
 | --- | --- | --- | --- |
 | Diagnostics | `a407e00a-00c1-464d-9173-2cb8be585202` | READ, NOTIFY | READ requires the current app-authenticated connection; CCC uses the existing read/write permissions. No characteristic WRITE. |
 
-## One-byte and two-byte messages
+## One-, two-, and three-byte messages
 
 READ returns two bytes: `A0 MM`. The same two bytes are notified once startup
 has finished and both app authentication and Diagnostics notifications are
@@ -35,11 +35,27 @@ is stored for a future connection.
 
 | Byte | Detection point |
 | --- | --- |
-| `E1` | `settings_save_one()` failed for app ID, emergency phase or name |
+| `E1` | `settings_save_one()` failed for app ID, emergency phase, pending routine event or name |
 | `E2` | `settings_load()` failed; currently boot-only, so normally not transmitted |
 | `E3` | `k_msgq_put()` failed for the FSM event queue |
 | `E4` | BLE advertising, iBeacon HCI operation or command notification returned an error |
 | `E5` | DRV2605 register I²C read/write returned an error |
+
+On-demand haptic actuator diagnostics emit a three-byte notification `A1 RR SS`
+when the authenticated client has `Diagnostics` notifications enabled and writes
+`0x72` (`COMMAND_HAPTIC_DIAGNOSTIC`) to `Commands RX` (`...5002`). Joya runs the
+DRV2605 built-in diagnostic mode (`0x06`, timeout `2500 ms`) and notifies the
+result once for that diagnostic session (`SS` is the raw DRV2605 `STATUS`
+register `0x00`, or `0xFF` when unavailable):
+
+| `RR` (`haptics_diag_result_t`) | Meaning |
+| ---: | --- |
+| `0x00` | `HAPTICS_DIAG_OK` — actuator passed diagnostic |
+| `0x01` | `HAPTICS_DIAG_ACTUATOR` — `DIAG_RESULT` (`bit 3`) or `OC_DETECT` (`bit 0`) set |
+| `0x02` | `HAPTICS_DIAG_I2C` — DRV2605 not ready or I²C transaction failed |
+| `0x03` | `HAPTICS_DIAG_TIMEOUT` — `GO` bit did not clear within `2500 ms` |
+| `0x04` | `HAPTICS_DIAG_BUSY` — diagnostic already running |
+| `0x05` | `HAPTICS_DIAG_OVER_TEMP` — `OVER_TEMP` (`bit 1`) set |
 
 ## nRF Connect checks
 
