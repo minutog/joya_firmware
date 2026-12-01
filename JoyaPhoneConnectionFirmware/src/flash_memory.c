@@ -1,5 +1,7 @@
 #include "flash_memory.h"
 #include "diagnostics.h"
+#include "diag_history.h"
+#include "diag_report.h"
 
 uint8_t joya_app_id[SIZE_APP_ID] = {0};
 static emergency_phase_t joya_emergency_phase = EMERGENCY_NONE;
@@ -47,6 +49,7 @@ static int app_settings_set(const char *name, size_t len, settings_read_cb read_
 
         rc = read_cb(cb_arg, joya_app_id, len);
         if (rc < 0) {
+            diag_record(DIAG_EV_STORAGE, 0x0200 | 1, (uint32_t)rc);
             return rc;
         }
 
@@ -65,6 +68,7 @@ static int app_settings_set(const char *name, size_t len, settings_read_cb read_
         uint8_t stored;
         rc = read_cb(cb_arg, &stored, len);
         if (rc < 0) {
+            diag_record(DIAG_EV_STORAGE, 0x0200 | 2, (uint32_t)rc);
             return rc;
         }
 
@@ -108,6 +112,7 @@ static int app_settings_set(const char *name, size_t len, settings_read_cb read_
 
         rc = read_cb(cb_arg, temp, len);
         if (rc < 0) {
+            diag_record(DIAG_EV_STORAGE, 0x0200 | 4, (uint32_t)rc);
             return rc;
         }
 
@@ -158,6 +163,7 @@ int storage_init(void)
      */
 
     storage_persistent_available = false;
+    diag_report_clear_ram();
 
     memset(joya_app_id, 0, SIZE_APP_ID);
     joya_emergency_phase = EMERGENCY_NONE;
@@ -168,6 +174,7 @@ int storage_init(void)
 
     int err = settings_subsys_init();
     if (err) {
+        diag_record(DIAG_EV_STORAGE, 0x0100, (uint32_t)err);
         /*
          * Non-critical error: continue with RAM defaults.
          */
@@ -176,6 +183,8 @@ int storage_init(void)
 
     err = settings_load();
     if (err) {
+        diag_record(DIAG_EV_STORAGE, 0x0200, (uint32_t)err);
+        diag_report_clear_ram();
         diagnostics_report_error(DIAG_ERROR_SETTINGS_LOAD);
         /*
          * Settings may have been partially loaded.
@@ -227,6 +236,7 @@ int storage_save_app_id(const uint8_t* new_app_id) {
 
     ret = settings_save_one("joya/app_id", joya_app_id, SIZE_APP_ID);
     if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0301, (uint32_t)ret);
         diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
         /*
          * Non-critical error: continue with RAM defaults.
@@ -255,8 +265,10 @@ int storage_save_pending_routine_event(bool pending)
         memcpy(record + 1, joya_app_id, SIZE_APP_ID);
         len = sizeof(record);
     }
-    if (settings_save_one("joya/routine_event", record, len) != 0) {
+    int ret = settings_save_one("joya/routine_event", record, len);
+    if (ret != 0) {
         pending_routine_dirty = true;
+        diag_record(DIAG_EV_STORAGE, 0x0302, (uint32_t)ret);
         diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
         return 1;
     }
@@ -270,7 +282,10 @@ int storage_save_emergency_phase(emergency_phase_t phase)
         phase != EMERGENCY_ACKED) {
         return -EINVAL;
     }
+    emergency_phase_t previous = joya_emergency_phase;
     joya_emergency_phase = phase;
+    if (phase != previous) diag_record(DIAG_EV_EMERGENCY, 4,
+                                      ((uint32_t)previous << 16) | phase);
 
     if (!storage_persistent_available) {
         return 1; // Return an error code indicating that flash is not available
@@ -279,6 +294,7 @@ int storage_save_emergency_phase(emergency_phase_t phase)
     uint8_t stored = (uint8_t)phase;
     int ret = settings_save_one("joya/emergency", &stored, sizeof(stored));
     if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0303, (uint32_t)ret);
         diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
         /*
          * Non-critical error: continue with RAM defaults.
@@ -313,6 +329,7 @@ int storage_save_name(const char *name)
                                 len + 1);
 
     if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0304, (uint32_t)ret);
         diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
         return 1;
     }
@@ -343,22 +360,35 @@ int storage_factory_reset(void)
      * Attempt to delete all settings, even if one operation fails.
      */
     int result = 0;
+    int ret;
 
     /* Remove an obsolete record only when a factory reset is requested. */
-    if (settings_delete("joya/routine") != 0) {
+    ret = settings_delete("joya/routine");
+    if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0400, (uint32_t)ret);
         result = 1;
     }
-    if (settings_delete("joya/routine_event") != 0) result = 1;
-
-    if (settings_delete("joya/app_id") != 0) {
-        result = 1;
-    }
-
-    if (settings_delete("joya/emergency") != 0) {
+    ret = settings_delete("joya/routine_event");
+    if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0401, (uint32_t)ret);
         result = 1;
     }
 
-    if (settings_delete("joya/name") != 0) {
+    ret = settings_delete("joya/app_id");
+    if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0402, (uint32_t)ret);
+        result = 1;
+    }
+
+    ret = settings_delete("joya/emergency");
+    if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0403, (uint32_t)ret);
+        result = 1;
+    }
+
+    ret = settings_delete("joya/name");
+    if (ret != 0) {
+        diag_record(DIAG_EV_STORAGE, 0x0404, (uint32_t)ret);
         result = 1;
     }
 

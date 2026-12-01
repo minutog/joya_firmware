@@ -32,6 +32,11 @@
 #define BT_UUID_JOYA_BATTERY_CHANGE_VAL         BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585301)
 #define BT_UUID_JOYA_BATTERY_MEASUREMENT_VAL    BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585302)
 
+#define BT_UUID_JOYA_HISTORY_SERVICE_VAL        BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585400)
+#define BT_UUID_JOYA_HISTORY_INFO_VAL           BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585401)
+#define BT_UUID_JOYA_HISTORY_CTRL_VAL           BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585402)
+#define BT_UUID_JOYA_HISTORY_DATA_VAL           BT_UUID_128_ENCODE(0xa407e00a, 0x00c1, 0x464d, 0x9173, 0x2cb8be585403)
+
 // JOYA IBEACON: manufacturer data uses UUID bytes in displayed (network) order.
 // BT_UUID_128_ENCODE() uses the reversed byte order required by Zephyr BLE UUIDs.
 #define JOYA_IBEACON_CONNECTION_UUID_BYTES \
@@ -50,8 +55,8 @@ bool ble_mark_authenticated_conn(struct bt_conn *conn);
 bool ble_commands_subscribed_for_conn(struct bt_conn *conn);
 /* Diagnostics transport: zero means no authenticated subscribed session. */
 uint32_t ble_diagnostics_session(void);
-void ble_diagnostics_notify_for_session(uint32_t session,
-                                        const uint8_t *data, uint16_t len);
+int ble_diagnostics_notify_for_session(uint32_t session,
+                                       const uint8_t *data, uint16_t len);
 
 /* Used for the authentication ACK/NACK on the connection that supplied APP_ID. */
 int ble_send_event_for_conn(struct bt_conn *conn, uint8_t event_byte);

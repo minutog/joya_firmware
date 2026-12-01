@@ -14,6 +14,8 @@
 #define JOYA_NAME_PREFIX      "Joya de "
 #define JOYA_NAME_MAX_LEN     31
 
+bool storage_is_persistent_available(void);
+
 
 const char *storage_get_name(void);
 int storage_save_name(const char *name);

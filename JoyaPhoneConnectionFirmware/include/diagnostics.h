@@ -9,6 +9,7 @@
 #define DIAG_INIT_HAPTIC    (1u << 3)
 #define DIAG_INIT_BATTERY   (1u << 4)
 #define DIAG_HAPTIC_RESULT  0xA1
+#define DIAG_TIME_REFERENCE 0xA2
 
 typedef enum {
     DIAG_ERROR_FLASH_WRITE = 0xE1,
@@ -22,6 +23,7 @@ void diagnostics_record_init(uint8_t bit, int result);
 void diagnostics_finish_init(void);
 void diagnostics_get_init_message(uint8_t out[2]);
 void diagnostics_request_init_notification(void);
+void diagnostics_request_time_reference(void);
 void diagnostics_report_error(diagnostics_error_t error);
 
 #endif

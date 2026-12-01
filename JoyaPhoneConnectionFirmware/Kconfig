@@ -2,6 +2,27 @@ mainmenu "Joya firmware"
 
 source "Kconfig.zephyr"
 
+config JOYA_DIAG_HISTORY
+	bool "RAM event history for field diagnostics"
+	default y
+
+config JOYA_DIAG_CAPACITY
+	int "Diagnostic event capacity"
+	depends on JOYA_DIAG_HISTORY
+	range 16 1024
+	default 256
+
+config JOYA_DIAG_BLE
+	bool "Authenticated BLE diagnostic history service"
+	depends on JOYA_DIAG_HISTORY && BT && BT_GATT_DYNAMIC_DB
+	default y
+
+config JOYA_DIAG_REPORT_MAX_RECORDS
+	int "Maximum records in persistent restart report"
+	depends on JOYA_DIAG_HISTORY
+	range 1 10
+	default 10
+
 config JOYA_HAPTICS_TEST_INDICATOR
 	bool "Show allowed haptic requests on nRF52 DK LED0"
 	default n

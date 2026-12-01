@@ -2,6 +2,9 @@
 #include "flash_memory.h"
 #include "ota_access.h"
 #include "diagnostics.h"
+#include "diag_history.h"
+#include "diag_ble.h"
+#include <errno.h>
 #include <string.h>
 
 #define JOYA_ADV_NAME_SETUP     "Joya Setup"
@@ -68,6 +71,7 @@ static int ibeacon_stop(void)
     int err = 0;
 
     k_mutex_lock(&ibeacon_mutex, K_FOREVER);
+    bool was_running = ibeacon_running;
     if (ibeacon_running) {
         err = bt_le_ext_adv_stop(ibeacon_adv);
         if (err == 0 || err == -EALREADY) {
@@ -79,17 +83,20 @@ static int ibeacon_stop(void)
     if (err < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }
+    if (was_running || err) diag_record(DIAG_EV_IBEACON, 0, (uint32_t)err);
     return err;
 }
 
 int ble_set_ibeacon_mode(ble_ibeacon_mode_t mode)
 {
     int err = 0;
+    bool is_running;
     if (mode > BLE_IBEACON_CONNECTION) {
         return -EINVAL;
     }
 
     k_mutex_lock(&ibeacon_mutex, K_FOREVER);
+    bool was_running = ibeacon_running;
     if (mode == BLE_IBEACON_OFF || !atomic_get(&connectable_adv_running) ||
         ble_has_connection()) {
         if (ibeacon_running) {
@@ -112,7 +119,11 @@ int ble_set_ibeacon_mode(ble_ibeacon_mode_t mode)
         }
     }
 out:
+    is_running = ibeacon_running;
     k_mutex_unlock(&ibeacon_mutex);
+    if (was_running != is_running || err)
+        diag_record(DIAG_EV_IBEACON, is_running ? (uint16_t)mode + 1u : 0,
+                    (uint32_t)err);
     if (err < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }
@@ -131,6 +142,7 @@ static void ibeacon_stop_on_connection(struct k_work *work)
             ibeacon_running = false;
         } else {
             diagnostics_report_error(DIAG_ERROR_BLE);
+            diag_record(DIAG_EV_IBEACON, 0, (uint32_t)err);
         }
     }
     k_mutex_unlock(&ibeacon_mutex);
@@ -215,6 +227,14 @@ static ssize_t on_rx_auth_write(struct bt_conn *conn, const struct bt_gatt_attr 
 
 
 static void on_connected(struct bt_conn *conn, uint8_t err) {
+    diag_record(DIAG_EV_BLE_CONNECTED, err, 0);
+    if (err == 0) {
+        struct bt_conn_info info;
+        if (bt_conn_get_info(conn, &info) == 0) {
+            diag_record(DIAG_EV_BLE_PARAMS, info.le.interval,
+                        ((uint32_t)info.le.latency << 16) | info.le.timeout);
+        }
+    }
     if (err) {
         // (improvement): decide what to do if connection fails (e.g., retry, log error, etc.)
         return;
@@ -223,7 +243,8 @@ static void on_connected(struct bt_conn *conn, uint8_t err) {
     k_mutex_lock(&conn_mutex, K_FOREVER);
     if(current_conn){
         k_mutex_unlock(&conn_mutex);
-        bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        int disconnect_err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        diag_record(DIAG_EV_BLE_DISCONNECT_REQUEST, 2, (uint32_t)disconnect_err);
         return;
     }
 
@@ -245,6 +266,7 @@ static void on_connected(struct bt_conn *conn, uint8_t err) {
 
 
 static void on_disconnected(struct bt_conn *conn, uint8_t reason) {
+    diag_record(DIAG_EV_BLE_DISCONNECTED, reason, 0);
     struct bt_conn *old_conn = NULL;
     k_mutex_lock(&conn_mutex, K_FOREVER);
 
@@ -262,6 +284,10 @@ static void on_disconnected(struct bt_conn *conn, uint8_t reason) {
     k_mutex_unlock(&conn_mutex);
 
     if(old_conn) {
+        diag_ble_on_disconnect(conn);
+        diag_retry_end(DIAG_RETRY_EMERGENCY, DIAG_END_DISCONNECT);
+        diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_DISCONNECT);
+        diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_DISCONNECT);
         ota_access_on_disconnect();
         bt_conn_unref(old_conn);
     }
@@ -357,7 +383,16 @@ static ssize_t on_diagnostics_read(struct bt_conn *conn,
                              message, sizeof(message));
 }
 
+static void on_le_param_updated(struct bt_conn *conn, uint16_t interval,
+                                uint16_t latency, uint16_t timeout)
+{
+    ARG_UNUSED(conn);
+    diag_record(DIAG_EV_BLE_PARAMS, interval,
+                ((uint32_t)latency << 16) | timeout);
+}
+
 BT_CONN_CB_DEFINE(conn_callbacks) = {
+    .le_param_updated = on_le_param_updated,
     .connected = on_connected,
     .disconnected = on_disconnected,
 };
@@ -551,6 +586,7 @@ bool ble_mark_authenticated_conn(struct bt_conn *conn)
     valid = conn && current_conn == conn;
     if (valid) {
         current_conn_authenticated = true;
+        diag_record(DIAG_EV_AUTH, 1, 0);
     }
     k_mutex_unlock(&conn_mutex);
     if (valid) {
@@ -582,12 +618,12 @@ uint32_t ble_diagnostics_session(void)
     return session;
 }
 
-void ble_diagnostics_notify_for_session(uint32_t session,
-                                        const uint8_t *data, uint16_t len)
+int ble_diagnostics_notify_for_session(uint32_t session,
+                                       const uint8_t *data, uint16_t len)
 {
     struct bt_conn *conn = NULL;
     if (k_mutex_lock(&conn_mutex, K_NO_WAIT) != 0) {
-        return;
+        return -EAGAIN;
     }
     if (session != 0 && session == diagnostics_session_epoch && current_conn &&
         current_conn_authenticated && diagnostics_notify_enabled) {
@@ -595,15 +631,15 @@ void ble_diagnostics_notify_for_session(uint32_t session,
     }
     k_mutex_unlock(&conn_mutex);
     if (!conn) {
-        return;
+        return -ENOTCONN;
     }
     const struct bt_gatt_attr *attr = bt_gatt_find_by_uuid(
         joya_config_svc.attrs, joya_config_svc.attr_count,
         &joya_diagnostics_uuid.uuid);
-    if (attr) {
-        (void)bt_gatt_notify(conn, attr, data, len);
-    }
+    int err = attr ? bt_gatt_notify(conn, attr, data, len) : -ENOENT;
+    if (err) diag_record(DIAG_EV_GATT_ERROR, 3, (uint32_t)err);
     bt_conn_unref(conn);
+    return err;
 }
 
 int ble_start_setup_advertising(bool is_new_connection)
@@ -614,6 +650,7 @@ int ble_start_setup_advertising(bool is_new_connection)
     err = bt_le_adv_stop();
     if (err < 0 && err != -EALREADY) {
         diagnostics_report_error(DIAG_ERROR_BLE);
+        diag_record(DIAG_EV_ADV, 2, (uint32_t)err);
         // TODO: Handle advertising stop failure
         return err;
     }
@@ -628,6 +665,7 @@ int ble_start_setup_advertising(bool is_new_connection)
 
     if (err < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
+        diag_record(DIAG_EV_ADV, 3, (uint32_t)err);
         return err;
     }
 
@@ -637,8 +675,10 @@ int ble_start_setup_advertising(bool is_new_connection)
 
     if (err < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
+        diag_record(DIAG_EV_ADV, 1, (uint32_t)err);
         return err;
     }
+    diag_record(DIAG_EV_ADV, 1, 0);
 
     atomic_set(&connectable_adv_running, 1);
     if (ble_has_connection()) {
@@ -656,6 +696,7 @@ int ble_stop_advertising(void) {
     } else {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }
+    diag_record(DIAG_EV_ADV, 2, (uint32_t)err);
     return err;
 }
 
@@ -669,12 +710,21 @@ int ble_send_event_for_conn(struct bt_conn *conn, uint8_t event_byte)
     }
     k_mutex_unlock(&conn_mutex);
     if (!send_conn) {
+        if (event_byte != COMMAND_ROUTINE && event_byte != COMMAND_EMERGENCY &&
+            event_byte != COMMAND_ACK)
+            diag_record(DIAG_EV_COMMAND_TX, event_byte, (uint32_t)-ENOTCONN);
         return -ENOTCONN;
     }
     int ret = ble_send_notify(send_conn, &event_byte, sizeof(event_byte));
     if (ret < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
+        if (event_byte != COMMAND_ROUTINE && event_byte != COMMAND_EMERGENCY &&
+            event_byte != COMMAND_ACK)
+            diag_record(DIAG_EV_GATT_ERROR, 0, (uint32_t)ret);
     }
+    if (event_byte != COMMAND_ROUTINE && event_byte != COMMAND_EMERGENCY &&
+            event_byte != COMMAND_ACK)
+        diag_record(DIAG_EV_COMMAND_TX, event_byte, (uint32_t)ret);
     bt_conn_unref(send_conn);
     return ret;
 }
@@ -688,12 +738,18 @@ int ble_send_payload_authenticated(const uint8_t *data, uint16_t len)
 {
     struct bt_conn *conn = get_authenticated_conn_ref();
     if (!conn) {
+        if (len == 1 && data[0] != COMMAND_ROUTINE && data[0] != COMMAND_EMERGENCY &&
+            data[0] != COMMAND_ACK)
+            diag_record(DIAG_EV_COMMAND_TX, data[0], (uint32_t)-ENOTCONN);
         return -ENOTCONN;
     }
     int ret = ble_send_notify(conn, data, len);
     if (ret < 0) {
         diagnostics_report_error(DIAG_ERROR_BLE);
     }
+    if (len == 1 && data[0] != COMMAND_ROUTINE && data[0] != COMMAND_EMERGENCY &&
+            data[0] != COMMAND_ACK)
+        diag_record(DIAG_EV_COMMAND_TX, data[0], (uint32_t)ret);
     bt_conn_unref(conn);
     return ret;
 }
@@ -729,6 +785,7 @@ static int ble_send_battery_value(int32_t value, bool measurement)
     attr = bt_gatt_find_by_uuid(joya_battery_svc.attrs,
                                 joya_battery_svc.attr_count, uuid);
     err = attr ? bt_gatt_notify(conn, attr, payload, payload_len) : -EINVAL;
+    if (err) diag_record(DIAG_EV_GATT_ERROR, measurement ? 2 : 1, (uint32_t)err);
     bt_conn_unref(conn);
     return err;
 }
@@ -759,6 +816,7 @@ int ble_disconnect(void) {
 
     if (conn) {
         err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+        diag_record(DIAG_EV_BLE_DISCONNECT_REQUEST, 1, (uint32_t)err);
         bt_conn_unref(conn);
 
         if (err) {

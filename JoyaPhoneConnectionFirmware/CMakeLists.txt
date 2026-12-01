@@ -5,10 +5,9 @@ list(APPEND BOARD_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 # Inicialize Zephyr build system
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 
-# Project name and version
+# VERSION is consumed by Zephyr for APPVERSION and MCUboot signing.
 project(
     joya_phone_connection_fw
-    VERSION 2.0
     DESCRIPTION "Firmware for Joya controller with modular architecture"
 )
 
@@ -33,6 +32,9 @@ target_sources(app PRIVATE
 target_sources_ifdef(CONFIG_JOYA_HAPTICS_TEST_INDICATOR app PRIVATE
     src/haptics_test_indicator.c
 )
+target_sources_ifdef(CONFIG_JOYA_DIAG_HISTORY app PRIVATE src/diag_history.c)
+target_sources_ifdef(CONFIG_JOYA_DIAG_HISTORY app PRIVATE src/diag_report.c)
+target_sources_ifdef(CONFIG_JOYA_DIAG_BLE app PRIVATE src/diag_ble.c)
 
 # Include directories for the application
 target_include_directories(app PRIVATE include)

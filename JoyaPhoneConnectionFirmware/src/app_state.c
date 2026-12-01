@@ -2,6 +2,9 @@
 #include "battery.h"
 #include "ota_access.h"
 #include "diagnostics.h"
+#include "diag_history.h"
+#include "diag_report.h"
+#include "diag_ble.h"
 #include "routine_delivery.h"
 #include "wdt_guard.h"
 #include <errno.h>
@@ -104,6 +107,7 @@ void reset_emergency_retry_index(void) {
 
 static void emergency_stop_alerts(void)
 {
+    diag_retry_end(DIAG_RETRY_EMERGENCY, DIAG_END_STATE);
     emergency_alerts_active = false;
     k_work_cancel_delayable(&emergency_retry_work);
     reset_emergency_retry_index();
@@ -112,10 +116,13 @@ static void emergency_stop_alerts(void)
 static void factory_reset_and_reboot(void)
 {
     reboot_pending = true;
+    diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_CANCEL);
+    diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_CANCEL);
     routine = (routine_delivery_t){0};
     (void)k_work_cancel_delayable(&auth_delivery_retry_work);
     (void)k_work_cancel_delayable(&advertising_restart_work);
     current_state = STATE_UNPAIRED;
+    diag_record(DIAG_EV_BLE_DISCONNECT_REQUEST, 3, 0);
     (void)ble_disconnect();
     emergency_stop_alerts();
     if (storage_factory_reset() != 0) {
@@ -124,16 +131,21 @@ static void factory_reset_and_reboot(void)
          * Rebooting here could restore an APP_ID whose deletion failed.
          */
         suspended_idle = true;
+        diag_record(DIAG_EV_SUSPEND, 1, 2);
         reboot_pending = false;
         sync_ibeacon_mode();
         return;
     }
     sync_ibeacon_mode();
+    diag_record(DIAG_EV_REBOOT, 3, 0);
+    (void)diag_report_save_before_reboot(DIAG_REPORT_SOFTWARE);
     sys_reboot(SYS_REBOOT_COLD);
 }
 
-static void enter_unpaired_idle(void)
+static void enter_unpaired_idle(uint16_t disconnect_reason)
 {
+    diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_STATE);
+    diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_STATE);
     (void)k_work_cancel_delayable(&advertising_restart_work);
     (void)k_work_cancel_delayable(&auth_delivery_retry_work);
     auth_ack_pending = false;
@@ -144,7 +156,9 @@ static void enter_unpaired_idle(void)
     emergency_stop_alerts();
     ota_access_disable();
     suspended_idle = true;
+    diag_record(DIAG_EV_SUSPEND, 1, critical_idle ? 1 : 0);
     current_state = STATE_UNPAIRED;
+    diag_record(DIAG_EV_BLE_DISCONNECT_REQUEST, disconnect_reason, 0);
     (void)ble_disconnect();
 }
 
@@ -159,7 +173,7 @@ static void enter_critical_idle(void)
         hold_pattern_done = false;
     }
     if (!suspended_idle) {
-        enter_unpaired_idle();
+        enter_unpaired_idle(5);
     }
 }
 
@@ -183,6 +197,7 @@ static void start_setup_from_idle(void)
     int ret = start_advertising_with_ibeacon(is_app_id_empty());
     if (ret == 0) {
         suspended_idle = false;
+        diag_record(DIAG_EV_SUSPEND, 2, 0);
         current_state = STATE_SETUP_MODE;
         haptics_play(HAPTICS_PATTERN_SETUP_MODE);
         (void)k_work_reschedule(&connection_timeout_work,
@@ -200,6 +215,7 @@ static void start_critical_window(void)
     }
     (void)k_work_cancel_delayable(&connection_timeout_work);
     suspended_idle = false;
+    diag_record(DIAG_EV_SUSPEND, 2, 1);
     current_state = is_in_emergency() && !is_app_id_empty() ?
                     STATE_BONDED_DISCONNECTED : STATE_SETUP_MODE;
     critical_window_open = true;
@@ -242,6 +258,7 @@ static bool emergency_restart_alerts(void)
 
     // LOG: Sending emergency event
     int ret = ble_send_event_authenticated(COMMAND_EMERGENCY);
+    diag_retry_attempt(DIAG_RETRY_EMERGENCY, COMMAND_EMERGENCY, ret);
     emergency_schedule_next_retry();
     return ret == 0;
 }
@@ -265,6 +282,7 @@ static void send_pending_routine_event(void)
         return;
     }
     int ret = ble_send_event_authenticated(COMMAND_ROUTINE);
+    diag_retry_attempt(DIAG_RETRY_ROUTINE, COMMAND_ROUTINE, ret);
     if (ret == 0) {
         routine_delivery_sent(&routine);
         (void)k_work_reschedule(&auth_delivery_retry_work,
@@ -294,6 +312,8 @@ static void handle_routine_button(void)
     bool new_event = routine_delivery_press(&routine);
     play_routine_haptic();
     if (!new_event) return;
+    diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_STATE);
+    diag_record(DIAG_EV_ROUTINE, 1, 0);
     if (storage_save_pending_routine_event(true) != 0) {
         diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
     }
@@ -389,6 +409,7 @@ int add_event_for_conn(event_type_t event, struct bt_conn *conn, const uint8_t *
     int err = k_msgq_put(&event_queue, &entry, K_NO_WAIT);
     if (err) {
         diagnostics_report_error(DIAG_ERROR_EVENT_QUEUE_FULL);
+        diag_record(DIAG_EV_QUEUE_DROP, (uint16_t)event, (uint32_t)err);
     }
     if (err && entry.conn) {
         bt_conn_unref(entry.conn);
@@ -408,7 +429,18 @@ void fsm_thread_loop(void) {
     while (1) {
         k_msgq_get(&event_queue, &entry, K_FOREVER);
         wdt_guard_fsm_event_begin();
+        app_state_t old_state = current_state;
         process_event(&entry);
+        uint8_t ctx = (routine.pending ? DIAG_CTX_ROUTINE : 0) |
+                      (is_in_emergency() ? DIAG_CTX_EMERGENCY : 0) |
+                      (current_state == STATE_AUTHENTICATED ? DIAG_CTX_AUTH : 0) |
+                      (suspended_idle ? DIAG_CTX_SUSPENDED : 0) |
+                      ((uint8_t)(battery_level + 1) << DIAG_CTX_BAT_SHIFT);
+        diag_set_snapshot((uint8_t)current_state, ctx);
+        if (old_state != current_state) {
+            diag_record(DIAG_EV_FSM_TRANSITION,
+                        ((uint16_t)old_state << 8) | current_state, entry.type);
+        }
         wdt_guard_fsm_event_end();
         if (entry.conn) {
             bt_conn_unref(entry.conn);
@@ -423,6 +455,7 @@ void fsm_thread_loop(void) {
 void process_event(const app_event_t *entry) {
     event_type_t event = entry->type;
     int ret;
+    if (event <= EV_BTN_FACTORY_RESET) diag_record(DIAG_EV_BUTTON, event, 0);
 
     if (!routine_loaded) {
         routine.pending = storage_get_pending_routine_event();
@@ -447,6 +480,7 @@ void process_event(const app_event_t *entry) {
          event == EV_APP_FOLLOW_ME || event == EV_APP_FRIEND_ROUTINE ||
          event == EV_APP_FRIEND_EMERGENCY) &&
         !ble_is_authenticated_conn(entry->conn)) {
+        diag_record(DIAG_EV_COMMAND_RX, (uint16_t)event, 5);
         return;
     }
 
@@ -479,8 +513,13 @@ void process_event(const app_event_t *entry) {
 
     if (event == EV_BATTERY_LEVEL_1 || event == EV_BATTERY_LEVEL_2 ||
         event == EV_BATTERY_NORMAL) {
+        int previous_battery_level = battery_level;
         battery_level = event == EV_BATTERY_LEVEL_2 ? 2 :
                         event == EV_BATTERY_LEVEL_1 ? 1 : 0;
+        if (battery_level == 2 && previous_battery_level != 2) {
+            diag_record(DIAG_EV_BATTERY_LEVEL, 2, (uint32_t)previous_battery_level);
+            (void)diag_report_save(DIAG_REPORT_CRITICAL_BATTERY);
+        }
         if (!boot_battery_seen) {
             boot_battery_seen = true;
             boot_reconnect_pending = !is_app_id_empty() &&
@@ -520,6 +559,7 @@ void process_event(const app_event_t *entry) {
                    (current_state == STATE_UNPAIRED ||
                     current_state == STATE_BONDED_DISCONNECTED)) {
             suspended_idle = false;
+            diag_record(DIAG_EV_SUSPEND, 2, 2);
             critical_idle = false;
             haptics_set_allowed(battery_level == 0);
             current_state = STATE_BONDED_DISCONNECTED;
@@ -546,6 +586,8 @@ void process_event(const app_event_t *entry) {
         current_state == STATE_AUTHENTICATED) {
         if (auth_ack_pending) {
             ret = ble_send_event_for_conn(entry->conn, COMMAND_ACK);
+            diag_retry_attempt(DIAG_RETRY_AUTH, COMMAND_ACK, ret);
+            if (ret == 0) diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_ACK);
             auth_ack_pending = ret != 0;
             if (ret != 0) {
                 schedule_auth_delivery_retry(ret);
@@ -560,6 +602,8 @@ void process_event(const app_event_t *entry) {
         if (current_state == STATE_AUTHENTICATED) {
             if (auth_ack_pending) {
                 ret = ble_send_event_authenticated(COMMAND_ACK);
+                diag_retry_attempt(DIAG_RETRY_AUTH, COMMAND_ACK, ret);
+                if (ret == 0) diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_ACK);
                 if (ret != 0) {
                     schedule_auth_delivery_retry(ret);
                     return;
@@ -681,6 +725,9 @@ void process_event(const app_event_t *entry) {
     }
 
     if (event == EV_BLE_DISCONNECTED) {
+        diag_retry_end(DIAG_RETRY_EMERGENCY, DIAG_END_DISCONNECT);
+        diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_DISCONNECT);
+        diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_DISCONNECT);
         haptics_diagnostic_cancel();
         (void)k_work_cancel_delayable(&auth_delivery_retry_work);
         auth_ack_pending = false;
@@ -732,7 +779,7 @@ void process_event(const app_event_t *entry) {
         ret = haptics_play_with_completion(HAPTICS_PATTERN_SUSPEND,
                                            suspend_pattern_finished);
         if (ret != 0) {
-            enter_unpaired_idle();
+            enter_unpaired_idle(4);
             hold_action = HOLD_NONE;
             hold_released = false;
         }
@@ -778,7 +825,7 @@ void process_event(const app_event_t *entry) {
         if (hold_action == HOLD_FACTORY_RESET) {
             factory_reset_and_reboot();
         } else if (hold_action == HOLD_SUSPEND) {
-            enter_unpaired_idle();
+            enter_unpaired_idle(4);
         }
         hold_action = HOLD_NONE;
         hold_released = false;
@@ -796,6 +843,19 @@ void process_event(const app_event_t *entry) {
                 (void)ota_access_enable();
             } else {
                 ota_access_disable();
+            }
+        }
+        return;
+    }
+
+    if (event == EV_APP_DIAG_HISTORY_ENABLE ||
+        event == EV_APP_DIAG_HISTORY_DISABLE) {
+        if (current_state == STATE_AUTHENTICATED &&
+            ble_is_authenticated_conn(entry->conn)) {
+            if (event == EV_APP_DIAG_HISTORY_ENABLE) {
+                (void)diag_ble_enable(entry->conn);
+            } else {
+                diag_ble_disable();
             }
         }
         return;
@@ -833,6 +893,8 @@ void process_event(const app_event_t *entry) {
             ble_is_authenticated_conn(entry->conn) && !is_in_emergency() &&
             !auth_ack_pending && routine_delivery_ack(&routine)) {
             (void)k_work_cancel_delayable(&auth_delivery_retry_work);
+            diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_ACK);
+            diag_record(DIAG_EV_ROUTINE, 2, 0);
             if (storage_save_pending_routine_event(false) != 0) {
                 diagnostics_report_error(DIAG_ERROR_FLASH_WRITE);
             }
@@ -841,6 +903,8 @@ void process_event(const app_event_t *entry) {
     }
 
     if (event == EV_BTN_EMERGENCY) {
+        diag_record(DIAG_EV_EMERGENCY, 1, storage_get_emergency_phase());
+        diag_retry_end(DIAG_RETRY_ROUTINE, DIAG_END_CANCEL);
         haptics_diagnostic_cancel();
         if (!auth_ack_pending) {
             (void)k_work_cancel_delayable(&auth_delivery_retry_work);
@@ -855,6 +919,7 @@ void process_event(const app_event_t *entry) {
         (void)storage_save_pending_routine_event(false);
         if (suspended_idle && battery_level != 2) {
             suspended_idle = false;
+            diag_record(DIAG_EV_SUSPEND, 2, 3);
         }
         // LOG: Emergency button pressed
         if (!alert_already_pending && !is_app_id_empty()) {
@@ -926,6 +991,7 @@ void process_event(const app_event_t *entry) {
                 // LOG: Retrying emergency event
 
                 ret = ble_send_event_authenticated(COMMAND_EMERGENCY);
+                diag_retry_attempt(DIAG_RETRY_EMERGENCY, COMMAND_EMERGENCY, ret);
                 if (ret != 0) {
                     // LOG: Failed to resend COMMAND_EMERGENCY - continuing
                 }
@@ -940,6 +1006,7 @@ void process_event(const app_event_t *entry) {
                 }
                 if (event == EV_APP_FOLLOW_ME) {
                     ret = ble_send_event_authenticated(COMMAND_ACK);
+                    diag_record(DIAG_EV_COMMAND_TX, COMMAND_ACK, (uint32_t)ret);
                     if(ret != 0){
                         // LOG: Failed to send ACK - continuing without sending
                     }
@@ -952,6 +1019,8 @@ void process_event(const app_event_t *entry) {
                     // LOG: Acknowledgment received but not authenticated
                     return;
                 }
+                diag_retry_end(DIAG_RETRY_EMERGENCY, DIAG_END_ACK);
+                diag_record(DIAG_EV_EMERGENCY, 2, storage_get_emergency_phase());
                 // LOG: Acknowledged emergency event received
                 emergency_stop_alerts();
                 ret = storage_save_emergency_phase(
@@ -961,6 +1030,7 @@ void process_event(const app_event_t *entry) {
                     // LOG: Failed to persist ACK - continuing with RAM state
                 }
                 ret = ble_send_event_authenticated(COMMAND_ACK);
+                diag_record(DIAG_EV_COMMAND_TX, COMMAND_ACK, (uint32_t)ret);
                 if(ret != 0){
                     // LOG: Failed to send ACK - continuing without sending
                 }
@@ -971,6 +1041,8 @@ void process_event(const app_event_t *entry) {
                     // LOG: Stop emergency received but not authenticated
                     return;
                 }
+                diag_retry_end(DIAG_RETRY_EMERGENCY, DIAG_END_CANCEL);
+                diag_record(DIAG_EV_EMERGENCY, 3, storage_get_emergency_phase());
                 // LOG: Stop emergency event received
                 emergency_stop_alerts();
                 (void)k_work_cancel_delayable(&auth_delivery_retry_work);
@@ -983,6 +1055,7 @@ void process_event(const app_event_t *entry) {
                     // LOG: Failed to save emergency state in flash - continuing without saving
                 }
                 ret = ble_send_event_authenticated(COMMAND_ACK);
+                diag_record(DIAG_EV_COMMAND_TX, COMMAND_ACK, (uint32_t)ret);
                 if(ret != 0){
                     // LOG: Failed to send ACK - continuing without sending
                 }
@@ -1087,6 +1160,8 @@ void process_event(const app_event_t *entry) {
                     routine_delivery_disconnect(&routine);
                     // It is safe to send because it is already authenticated
                     ret = ble_send_event_for_conn(entry->conn, COMMAND_ACK);
+                    diag_retry_attempt(DIAG_RETRY_AUTH, COMMAND_ACK, ret);
+                    if (ret == 0) diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_ACK);
                     auth_ack_pending = ret != 0;
                     if (ret != 0) {
                         schedule_auth_delivery_retry(ret);
@@ -1115,6 +1190,8 @@ void process_event(const app_event_t *entry) {
                         }
                         routine_delivery_disconnect(&routine);
                         ret = ble_send_event_for_conn(entry->conn, COMMAND_ACK);
+                        diag_retry_attempt(DIAG_RETRY_AUTH, COMMAND_ACK, ret);
+                        if (ret == 0) diag_retry_end(DIAG_RETRY_AUTH, DIAG_END_ACK);
                         auth_ack_pending = ret != 0;
                         if (ret != 0) {
                             schedule_auth_delivery_retry(ret);
@@ -1129,6 +1206,7 @@ void process_event(const app_event_t *entry) {
                         //haptics_play(HAPTICS_PATTERN_ACK_CONNECTION);
                         return;
                     } else {
+                        diag_record(DIAG_EV_AUTH, 2, 0);
                         // LOG: APP_ID does not match stored APP_ID - sending NACK
                         // (improvement) max retry attempts? or just wait for the next connection?
                         ret = ble_send_event_for_conn(entry->conn, COMMAND_NACK);
@@ -1152,6 +1230,7 @@ void process_event(const app_event_t *entry) {
                 haptics_diagnostic_cancel();
                 haptics_play(HAPTICS_PATTERN_FRIEND_EMERGENCY);
                 ret = ble_send_event_authenticated(COMMAND_ACK);
+                diag_record(DIAG_EV_COMMAND_TX, COMMAND_ACK, (uint32_t)ret);
                 if(ret != 0){
                     // LOG: Failed to send ACK - continuing without sending
                 }

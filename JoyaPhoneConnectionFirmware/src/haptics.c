@@ -1,6 +1,7 @@
 #include "haptics.h"
 #include "haptics_test_indicator.h"
 #include "diagnostics.h"
+#include "diag_history.h"
 #include <zephyr/pm/device.h>
 #include <zephyr/sys/atomic.h>
 
@@ -145,7 +146,9 @@ static int drv2605_write_reg(uint8_t reg, uint8_t value)
 	int err = i2c_write(haptic_i2c, data, sizeof(data), drv2605_addr);
 	if (err < 0) {
 		diagnostics_report_error(DIAG_ERROR_I2C);
+		diag_retry_attempt(DIAG_RETRY_I2C, reg, err);
 	}
+	if (err == 0) diag_retry_end(DIAG_RETRY_I2C, DIAG_END_STATE);
 	return err;
 }
 
@@ -160,7 +163,9 @@ static int drv2605_read_reg(uint8_t reg, uint8_t *value)
 	int err = i2c_reg_read_byte(haptic_i2c, drv2605_addr, reg, value);
 	if (err < 0) {
 		diagnostics_report_error(DIAG_ERROR_I2C);
+		diag_retry_attempt(DIAG_RETRY_I2C, reg | 0x80u, err);
 	}
+	if (err == 0) diag_retry_end(DIAG_RETRY_I2C, DIAG_END_STATE);
 	return err;
 }
 
@@ -281,6 +286,7 @@ static void haptics_diagnostic_finish(uint8_t result, uint8_t status)
 	if (haptics_diagnostic_restore() < 0) {
 		result = HAPTICS_DIAG_I2C;
 	}
+	diag_record(DIAG_EV_HAPTIC, result, status);
 	if (atomic_get(&diagnostic_active) && diagnostic_callback) {
 		diagnostic_callback(diagnostic_session, result, status);
 	}

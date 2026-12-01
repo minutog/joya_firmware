@@ -1,4 +1,5 @@
 #include "app_comm.h"
+#include "diag_history.h"
 
 /**
  * BLE CALLBACKS
@@ -8,10 +9,12 @@ ssize_t on_rx_write_handler(struct bt_conn *conn, const struct bt_gatt_attr *att
 
     // Note: the protocol expects one complete command per BLE write.
     if (offset != 0) {
+        diag_record(DIAG_EV_COMMAND_RX, 0, 1);
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
     }
 
     if (len == 0) {
+        diag_record(DIAG_EV_COMMAND_RX, 0, 2);
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     }
 
@@ -20,6 +23,7 @@ ssize_t on_rx_write_handler(struct bt_conn *conn, const struct bt_gatt_attr *att
 
     event_type_t ev;
     if (len != 1) {
+        diag_record(DIAG_EV_COMMAND_RX, val, 3);
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     } else if (val == COMMAND_ROUTINE_ACK) {
         ev = EV_APP_ROUTINE_ACK;
@@ -41,9 +45,15 @@ ssize_t on_rx_write_handler(struct bt_conn *conn, const struct bt_gatt_attr *att
         ev = EV_APP_OTA_DISABLE;
     } else if (val == COMMAND_HAPTIC_DIAGNOSTIC) {
         ev = EV_APP_HAPTIC_DIAGNOSTIC;
+    } else if (val == COMMAND_DIAG_HISTORY_ENABLE) {
+        ev = EV_APP_DIAG_HISTORY_ENABLE;
+    } else if (val == COMMAND_DIAG_HISTORY_DISABLE) {
+        ev = EV_APP_DIAG_HISTORY_DISABLE;
     } else {
+        diag_record(DIAG_EV_COMMAND_RX, val, 4);
         return len;
     }
+    diag_record(DIAG_EV_COMMAND_RX, val, 0);
     if (add_event_for_conn(ev, conn, NULL) != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
     }
@@ -61,6 +71,7 @@ ssize_t on_rx_auth_write_handler(struct bt_conn *conn, const struct bt_gatt_attr
         return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
     }
 
+    diag_record(DIAG_EV_COMMAND_RX, 0x40, 0);
     if (add_event_for_conn(EV_APP_IDENTIFIER_RECEIVED, conn, buf) != 0) {
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
     }

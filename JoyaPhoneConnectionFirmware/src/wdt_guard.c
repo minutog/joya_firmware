@@ -1,5 +1,7 @@
 #include "wdt_guard.h"
 #include "app_state.h"
+#include "diag_history.h"
+#include "diag_report.h"
 
 #include <zephyr/device.h>
 #include <zephyr/drivers/watchdog.h>
@@ -21,6 +23,7 @@ static atomic_t fsm_started_ms;
 static atomic_t fsm_progress;
 static uint32_t pending_since_ms;
 static atomic_val_t observed_progress;
+static bool stall_report_attempted;
 
 static bool wdt_registers_match(void)
 {
@@ -61,6 +64,7 @@ static void guard_work_handler(struct k_work *work)
         if (atomic_get(&fsm_processing) &&
             (uint32_t)(now - (uint32_t)atomic_get(&fsm_started_ms)) > FSM_STALL_MS) {
             healthy = false;
+            diag_record(DIAG_EV_WDT_STALL, 1, now);
         }
 
         if (app_state_pending_events() == 0U) {
@@ -69,10 +73,22 @@ static void guard_work_handler(struct k_work *work)
             pending_since_ms = now;
         } else if ((uint32_t)(now - pending_since_ms) > FSM_STALL_MS) {
             healthy = false;
+            diag_record(DIAG_EV_WDT_STALL, 2, now);
         }
         observed_progress = progress;
 
+        if (!healthy && !stall_report_attempted) {
+            stall_report_attempted = true;
+            /* The guard runs in workqueue context, with time left before WDT expiry. */
+            (void)diag_report_save(DIAG_REPORT_WATCHDOG);
+        }
+
         if (healthy && wdt_feed(wdt, wdt_channel) != 0) {
+            diag_record(DIAG_EV_WDT_STALL, 3, now);
+            if (!stall_report_attempted) {
+                stall_report_attempted = true;
+                (void)diag_report_save(DIAG_REPORT_WATCHDOG);
+            }
             /* No further feeds if the driver reports an error. */
             return;
         }

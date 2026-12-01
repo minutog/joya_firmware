@@ -1,0 +1,3 @@
+#ifndef TEST_ZEPHYR_TOOLCHAIN_H
+#define TEST_ZEPHYR_TOOLCHAIN_H
+#endif

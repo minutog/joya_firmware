@@ -1,4 +1,5 @@
 #include "battery.h"
+#include "diag_history.h"
 #include "app_state.h"
 #include "ble_driver.h"
 #include "haptics.h"
@@ -21,6 +22,7 @@ static const struct adc_dt_spec battery_adc =
 static atomic_t initialized;
 static atomic_t last_valid;
 static atomic_t last_voltage_mv;
+static uint32_t last_diag_sample_ms;
 
 enum battery_level {
 	BATTERY_STATE_UNKNOWN = -1,
@@ -91,12 +93,14 @@ int battery_get_voltage_mv(int32_t *voltage_mv)
 	adc_sequence_init_dt(&battery_adc, &sequence);
 	err = adc_read_dt(&battery_adc, &sequence);
 	if (err < 0) {
+		diag_retry_attempt(DIAG_RETRY_ADC, 1, err);
 		return err;
 	}
 
 	adc_mv = sample;
 	err = adc_raw_to_millivolts_dt(&battery_adc, &adc_mv);
 	if (err < 0) {
+		diag_retry_attempt(DIAG_RETRY_ADC, 2, err);
 		return err;
 	}
 
@@ -241,6 +245,13 @@ static void battery_monitor_work_handler(struct k_work *work)
 	// 5. Guardo los valores de la medición
 	if (err == 0) {
 		atomic_set(&last_voltage_mv, voltage_mv);
+		diag_set_battery_mv((uint16_t)voltage_mv);
+		uint32_t sample_now = k_uptime_get_32();
+		if (last_diag_sample_ms == 0 ||
+		    (uint32_t)(sample_now - last_diag_sample_ms) >= 21600000u) {
+			diag_record(DIAG_EV_BATTERY_SAMPLE, 0, (uint32_t)voltage_mv);
+			last_diag_sample_ms = sample_now ? sample_now : 1;
+		}
 		atomic_set(&last_valid, 1);
 	}
 
