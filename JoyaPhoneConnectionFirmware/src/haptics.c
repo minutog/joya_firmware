@@ -90,8 +90,6 @@ static const struct haptic_step pattern_routine[] = {
 static const struct haptic_step pattern_friend_msg[] = {
 	{ 200, HAPTIC_RTP_INTENSITY},
 	{ 100, 0  },
-	{ 200, HAPTIC_RTP_INTENSITY},
-	{ 100, 0   },
 };
 
 static const struct haptic_step pattern_emergency[] = {
