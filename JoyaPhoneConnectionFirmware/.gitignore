@@ -1,8 +1,0 @@
-# Track the diagnostic console and its bridge source while keeping OTA artifacts ignored.
-!ota/
-ota/*
-!ota/joya_console.py
-!ota/diag_history_client.py
-!ota/bridge_ota/
-ota/bridge_ota/*
-!ota/bridge_ota/bridge_ota.ino

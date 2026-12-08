@@ -1,31 +1,16 @@
 .DS_Store
 *.log
 *.pyc
+__pycache__/
+.venv/
+.idea/
+.vscode/settings.json
 
 # Zephyr / Nordic build outputs
-JoyaPhoneConnectionFirmware/zephyr_base/
-**/hci_no_flow.overlay
 **/build/
-**/build_joya/
-**/build_*
+**/build_*/
 **/.west/
 *.hex
 *.elf
 *.map
 *.bin
-
-# Xcode local state
-DerivedData/
-*.xcuserstate
-*.xcscmblueprint
-**/xcuserdata/
-
-# macOS / editor noise
-.vscode/settings.json
-.idea/
-JoyaPhoneConnectionFirmware/docker/JLink_Linux_*.deb
-
-# Others
-JoyaPhoneConnectionFirmware/docs/private_notes.md
-JoyaPhoneConnectionFirmware/otros/
-JoyaPhoneConnectionFirmware/ota/

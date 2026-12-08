@@ -4,26 +4,26 @@
     {
       "label": "List connected nRF probes",
       "type": "shell",
-      "command": "${workspaceFolder}/JoyaPhoneConnectionFirmware/scripts/list_probes.sh",
-      "options": {
-        "env": {
-          "NCS_TOOLCHAIN_BIN": "${config:joya.ncsToolchainBin}"
-        }
-      },
-      "problemMatcher": []
+      "command": "nrfjprog",
+      "problemMatcher": [],
+      "args": [
+        "--ids"
+      ]
     },
     {
       "label": "Flash firmware (DK -> custom PCB)",
       "type": "shell",
-      "command": "${workspaceFolder}/JoyaPhoneConnectionFirmware/scripts/west_flash.sh ${input:dkSerial}",
-      "options": {
-        "env": {
-          "NCS_ROOT": "${config:joya.ncsRoot}",
-          "NCS_TOOLCHAIN_BIN": "${config:joya.ncsToolchainBin}",
-          "APP_LINK": "${config:joya.appSymlink}"
-        }
-      },
-      "problemMatcher": []
+      "command": "west",
+      "problemMatcher": [],
+      "args": [
+        "flash",
+        "-d",
+        "${workspaceFolder}/firmware/build_joya",
+        "--runner",
+        "nrfjprog",
+        "--dev-id",
+        "${input:dkSerial}"
+      ]
     }
   ],
   "inputs": [
