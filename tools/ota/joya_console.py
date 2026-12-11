@@ -2,13 +2,14 @@
 """Consola serie para el bridge OTA Joya (el BLE lo maneja el ESP32).
 
 Dependencia: python3 -m pip install pyserial
-Uso: python3 joya_console.py [--port /dev/ttyUSB0] [--baud 115200] [--mac XX:XX:XX:XX:XX:XX] [--legacy]
+Uso: python3 joya_console.py [--port PUERTO] [--baud 115200] [--mac XX:XX:XX:XX:XX:XX] [--legacy]
 """
 
 from __future__ import annotations
 
 import argparse
 from diag_history_client import HistoryClient, TimeReferences
+from diagnostic_session import DiagnosticSession, HistoryCollector
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -30,6 +31,7 @@ except ImportError:
 
 try:
     import serial
+    from serial.tools import list_ports
 except ImportError:
     sys.exit("Falta pyserial. Instalalo con: python3 -m pip install pyserial")
 
@@ -102,8 +104,8 @@ def encode_cbor(value: Any) -> bytes:
 
 
 def verify_image(path: Path) -> tuple[bytes, bytes]:
-    if not path.name.endswith(".signed.bin"):
-        raise ValueError("La ruta debe terminar en .signed.bin")
+    if path.suffix.lower() != ".bin":
+        raise ValueError("La ruta debe terminar en .bin")
     data = path.read_bytes()
     if len(data) < 36:
         raise ValueError("Imagen MCUboot demasiado corta")
@@ -466,6 +468,10 @@ def reader(port: serial.Serial, stop: threading.Event, assembler: SmpAssembler,
         console.show(f"< {line}" + ("\n" + output.getvalue().rstrip() if output.getvalue() else ""))
 
 
+class UploadCancelled(Exception):
+    """The client stopped sending chunks at a confirmed device offset."""
+
+
 class OtaClient:
     def __init__(self, port: serial.Serial, events: queue.Queue, watch: StateWatch,
                  assembler: SmpAssembler) -> None:
@@ -558,7 +564,7 @@ class OtaClient:
         self.legacy = enabled
 
     def set_mac(self, value: str) -> None:
-        mac = normalize_mac(value)
+        mac = self.port.normalize_device(value) if hasattr(self.port, "normalize_device") else normalize_mac(value)
         if self.status_fields()["CONNECTED"]:
             self.disconnect()
         self.bridge_command(f"MAC {mac}", (f"OK MAC {mac}",))
@@ -694,7 +700,7 @@ class OtaClient:
         images = state.get("images", [])
         return next((item for item in images if isinstance(item, dict) and item.get("hash") == digest), None)
 
-    def upload(self, path: Path) -> None:
+    def upload(self, path: Path, progress=None, cancel=None) -> None:
         image, digest = verify_image(path)
         upload_sha = hashlib.sha256(image).digest()
         mtu = self.status()
@@ -702,13 +708,19 @@ class OtaClient:
         if any(isinstance(item, dict) and item.get("active") and item.get("hash") == digest
                for item in before.get("images", [])):
             raise RuntimeError("La imagen candidata ya está activa")
+        self.candidate = None
         print(f"Imagen MCUboot válida: {len(image)} bytes; hash MCUboot={digest.hex()}")
         print(f"SHA-256 del archivo OTA para reanudación: {upload_sha.hex()}")
         print("La presencia de firma se verificó; su autenticidad la validará MCUboot.")
         offset = 0
+        accepted = 0
+        if progress:
+            progress(offset, len(image), accepted)
         zero_responses = 0
         backward_responses = 0
         while offset < len(image):
+            if cancel and cancel():
+                raise UploadCancelled("Carga OTA cancelada; podés reanudarla con el mismo archivo")
             fields = {"off": offset, "data": b""}
             if offset == 0:
                 fields.update({"len": len(image), "sha": upload_sha})
@@ -741,7 +753,10 @@ class OtaClient:
                     raise RuntimeError("SMP retrocedió repetidamente; posible respuesta antigua o sesión inestable")
             if next_offset > offset + ceiling:
                 print(f"\n[SMP] Reanudando en off={next_offset} informado por el dispositivo.")
+            accepted += min(max(next_offset - offset, 0), ceiling)
             offset = next_offset
+            if progress:
+                progress(offset, len(image), accepted)
             print(f"\rUPLOAD {offset}/{len(image)} ({offset * 100 // len(image)}%)", end="", flush=True)
         print()
         after = self.state(mtu)
@@ -750,6 +765,7 @@ class OtaClient:
             raise RuntimeError("La carga terminó, pero STATE no muestra la candidata válida en el slot secundario")
         self.candidate = digest
         print("UPLOAD verificado por STATE. TEST, RESET y CONFIRM son acciones separadas.")
+
 
     def test(self) -> None:
         mtu = self.status()
@@ -951,9 +967,12 @@ def simulated_validation() -> None:
                         body["off"] + len(body["data"])}
 
         resumed = UploadProbe([85084])
+        progress = []
         with contextlib.redirect_stdout(io.StringIO()):
-            resumed.upload(Path("test.signed.bin"))
+            resumed.upload(Path("test.signed.bin"), progress=lambda offset, total, accepted: progress.append((offset, total, accepted)))
         assert resumed.sent[0]["off"] == 0 and resumed.sent[1]["off"] == 85084
+        assert progress[0] == (0, len(image), 0) and progress[1][:2] == (85084, len(image))
+        assert progress[1][2] < 85084 and progress[-1][:2] == (len(image), len(image))
         assert resumed.sent[0]["sha"] == hashlib.sha256(image).digest()
         assert resumed.sent[0]["sha"] != image_hash
         assert resumed.candidate == image_hash
@@ -963,6 +982,18 @@ def simulated_validation() -> None:
             restarted.upload(Path("test.signed.bin"))
         assert restarted.sent[0]["off"] == restarted.sent[1]["off"] == 0
         assert restarted.sent[0]["sha"] == restarted.sent[1]["sha"]
+
+        cancelled = UploadProbe([85084])
+        confirmed = []
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cancelled.upload(Path("test.signed.bin"),
+                    progress=lambda offset, total, accepted: confirmed.append(offset),
+                    cancel=lambda: len(confirmed) > 1)
+            raise AssertionError("Cancelled upload continued")
+        except UploadCancelled:
+            assert confirmed == [0, 85084] and len(cancelled.sent) == 1
+            assert cancelled.state_calls == 1 and cancelled.candidate is None
 
         for offsets in ([len(image) + 1], [0, 0, 0], [400, 300, 200, 100]):
             probe = UploadProbe(offsets)
@@ -1013,31 +1044,50 @@ def simulated_validation() -> None:
         verify_image = original_verify_image
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Consola serial para el bridge OTA Joya")
+def main(port_factory=None) -> int:
+    pc_mode = port_factory is not None
+    parser = argparse.ArgumentParser(description="Consola BLE directa para Joya" if pc_mode else "Consola serial para el bridge OTA Joya")
     parser.add_argument("--self-test", action="store_true", help="Simula RESET y recuperación sin hardware")
     parser.add_argument("--legacy", action="store_true", help="Usa SMP directo de Joya 1.4 hasta RESET; luego vuelve al flujo moderno")
-    parser.add_argument("--mac", help="MAC BLE de Joya (XX:XX:XX:XX:XX:XX); reemplaza el destino del bridge al iniciar")
-    parser.add_argument("--port", default="/dev/ttyUSB0", help="Puerto serie (predeterminado: /dev/ttyUSB0)")
-    parser.add_argument("--baud", type=int, default=115200, help="Velocidad (predeterminada: 115200)")
-    parser.add_argument("--no-dtr", action="store_true", help="Desactiva DTR para evitar reset en algunos adaptadores")
+    device_flags = ("--mac", "--device") if pc_mode else ("--mac",)
+    parser.add_argument(*device_flags, dest="mac", help="UUID de CoreBluetooth de Joya" if pc_mode else "MAC BLE de Joya (XX:XX:XX:XX:XX:XX); reemplaza el destino del bridge al iniciar")
+    if not pc_mode:
+        parser.add_argument("--port", help="Puerto serie; se detecta si hay uno solo disponible")
+        parser.add_argument("--baud", type=int, default=115200, help="Velocidad (predeterminada: 115200)")
+        parser.add_argument("--no-dtr", action="store_true", help="Desactiva DTR para evitar reset en algunos adaptadores")
+    parser.add_argument("--session-dir", type=Path, help="Directorio de ensayo (CSV acumulativos)")
+    parser.add_argument("--history-interval", type=float, default=60, help="Intervalo de descarga automática en segundos")
+    parser.add_argument("--history-auto", action="store_true", help="Inicia descargas periódicas")
     args = parser.parse_args()
+    if args.history_interval <= 0:
+        parser.error("--history-interval debe ser positivo")
+    if args.session_dir and not args.mac:
+        parser.error("--session-dir requiere --mac para identificar el dispositivo")
     if args.mac is not None:
         try:
-            args.mac = normalize_mac(args.mac)
+            args.mac = port_factory.normalize_device(args.mac) if pc_mode else normalize_mac(args.mac)
         except ValueError as exc:
             parser.error(str(exc))
     if args.self_test:
         simulated_validation()
         return 0
+    if not pc_mode and args.port is None:
+        available = [port.device for port in list_ports.comports()]
+        if len(available) != 1:
+            parser.error("Indicá --port; puertos disponibles: " +
+                         (", ".join(available) if available else "ninguno"))
+        args.port = available[0]
     try:
-        port = serial.Serial(port=None, baudrate=args.baud, timeout=0.2, write_timeout=2, dsrdtr=False)
-        if args.no_dtr:
-            port.dtr = False
-        port.port = args.port
-        port.open()
-    except (serial.SerialException, OSError) as exc:
-        print(f"No se pudo abrir {args.port}: {exc}", file=sys.stderr)
+        if pc_mode:
+            port = port_factory()
+        else:
+            port = serial.Serial(port=None, baudrate=args.baud, timeout=0.2, write_timeout=2, dsrdtr=False)
+            if args.no_dtr:
+                port.dtr = False
+            port.port = args.port
+            port.open()
+    except (serial.SerialException, OSError, RuntimeError) as exc:
+        print(f"No se pudo abrir {'Bluetooth' if pc_mode else args.port}: {exc}", file=sys.stderr)
         return 1
 
     stop = threading.Event()
@@ -1047,17 +1097,42 @@ def main() -> int:
     assembler = SmpAssembler(lambda op, group, seq, command_id, body:
                              events.put(("smp", (op, group, seq, command_id, body))))
     ota = OtaClient(port, events, watch, assembler)
-    references = TimeReferences()
+    session = DiagnosticSession(args.session_dir, args.mac or "UNKNOWN") if args.session_dir else None
+    class LoggingReferences(TimeReferences):
+        def receive_a2(self, payload, received_at):
+            boot, uptime = super().receive_a2(payload, received_at)
+            if session:
+                session.reference(boot, uptime, received_at, time.monotonic())
+            return boot, uptime
+    references = LoggingReferences()
     history = HistoryClient(ota, references)
+    operation_lock = threading.RLock()
+    collector = HistoryCollector(ota, history, session, operation_lock) if session else None
+    if collector:
+        collector.configure(args.history_auto, args.history_interval)
+    ready_for_auto = threading.Event()
+    def auto_loop():
+        while not stop.wait(0.5):
+            if not ready_for_auto.is_set():
+                continue
+            if collector:
+                try:
+                    collector.tick()
+                except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
+                    print(f"Descarga automática: {exc}", file=sys.stderr)
+    auto_worker = threading.Thread(target=auto_loop, daemon=True)
+    auto_worker.start()
     worker = threading.Thread(target=reader, args=(port, stop, assembler, console, watch, events, references), daemon=True)
     worker.start()
-    print(f"Joya bridge: {args.port} a {args.baud} baudios. BLE se ejecuta en el ESP32.")
+    print("Joya: BLE directo desde la computadora." if pc_mode else
+          f"Joya bridge: {args.port} a {args.baud} baudios. BLE se ejecuta en el ESP32.")
     print("Comandos: " + ", ".join(COMMANDS) + ". También podés enviar cualquier comando del firmware.")
     print("Escribí HELP para ayuda local; SALIR, EXIT, Ctrl+C o Ctrl+D para cerrar.")
     try:
         ota.set_legacy(args.legacy)
         if args.mac is not None:
             ota.set_mac(args.mac)
+        ready_for_auto.set()
         while not stop.is_set():
             try:
                 command = input("joya> ").strip()
@@ -1071,7 +1146,10 @@ def main() -> int:
                 print("STATUS: conexión/autenticación/SMP/MTU; CONNECT: reconectar; DISCONNECT: cerrar BLE; AUTH: autenticar;")
                 print("ENABLE: habilitar SMP; DISABLE: solicitar su cierre; DISCOVER: descubrir; STATE: consultar estado MCUboot.")
                 print("LEGACY ON/OFF: seleccionar el acceso SMP directo de Joya 1.4 o el flujo moderno.")
-                print("MAC XX:XX:XX:XX:XX:XX: seleccionar otra Joya; desconecta la sesión BLE actual.")
+                if pc_mode:
+                    print("SCAN: buscar dispositivos BLE cercanos y mostrar sus UUID CoreBluetooth.")
+                print("MAC <UUID CoreBluetooth>: seleccionar otra Joya; desconecta la sesión BLE actual." if pc_mode else
+                      "MAC XX:XX:XX:XX:XX:XX: seleccionar otra Joya; desconecta la sesión BLE actual.")
                 print("UPLOAD <ruta .signed.bin>: cargar y verificar; TEST: marcar prueba; RESET: reiniciar;")
                 print("CONFIRM: confirmar la imagen activa sólo cuando lo decidas.")
                 print("tx_auth <hex>, tx_cmd <hex>: escribir APP_ID o Commands RX; tx_name <texto>: escribir nombre UTF-8.")
@@ -1086,137 +1164,163 @@ def main() -> int:
                 print("HISTORY_REPORT_INFO/SHOW: consulta o muestra el informe persistente sin borrarlo.")
                 print("HISTORY_REPORT_DOWNLOAD csv|json <ruta>: exporta el informe.")
                 print("HISTORY_REPORT_CONFIRM: elimina el informe exportado en esta sesión.")
+                print("SESSION_MARK <texto>, HISTORY_AUTO ON|OFF, HISTORY_INTERVAL <segundos>, HISTORY_NOW.")
                 print("Los comandos adicionales se pasan al firmware tal como se escriben.")
                 continue
             try:
-                action, _, argument = command.partition(" ")
-                action = action.upper()
-                if action == "HISTORY_ENABLE" and not argument.strip():
-                    history.enable()
-                    print("Historial habilitado y suscripto")
-                elif action == "HISTORY_DISABLE" and not argument.strip():
-                    history.disable()
-                    print("Historial deshabilitado")
-                elif action == "HISTORY_INFO" and not argument.strip():
-                    print(history.info())
-                elif action == "HISTORY_REPORT_INFO" and not argument.strip():
-                    print(history.report_info())
-                elif action == "HISTORY_REPORT_SHOW" and not argument.strip():
-                    meta, records = history.report_show()
-                    print("Informe:", meta)
-                    show_history_records(records)
-                elif action == "HISTORY_REPORT_DOWNLOAD":
-                    parts = argument.strip().split()
-                    if len(parts) != 2 or parts[0].lower() not in ("csv", "json"):
-                        raise ValueError("Uso: HISTORY_REPORT_DOWNLOAD csv|json <ruta>")
-                    meta, records = history.report_download(Path(parts[1]), parts[0].lower())
-                    print(f"Informe {meta['report_id']} exportado: {len(records)} registros en {parts[1]}")
-                elif action == "HISTORY_REPORT_CONFIRM" and not argument.strip():
-                    history.report_confirm()
-                    print("Informe persistente confirmado y eliminado")
-                elif action == "HISTORY_SYNC":
-                    unix = int(argument.strip(), 0) if argument.strip() else None
-                    print("Sincronización registrada:", history.sync(unix))
-                elif action == "HISTORY_CANCEL" and not argument.strip():
-                    history.cancel()
-                    print("Descarga cancelada")
-                elif action == "HISTORY_RESET":
-                    if argument.strip():
-                        raise ValueError("Uso: HISTORY_RESET")
-                    answer = input("Escribí HISTORY_RESET para borrar todo el historial diagnóstico: ")
-                    if answer == "HISTORY_RESET":
-                        print("Historial reiniciado:", history.reset())
-                    else:
-                        print("Reset cancelado")
-                elif action == "HISTORY_CONFIRM":
-                    if not argument.strip():
-                        raise ValueError("Uso: HISTORY_CONFIRM <seq>")
-                    history.confirm(int(argument.strip(), 0))
-                    print("Prefijo confirmado")
-                elif action == "HISTORY_SHOW":
-                    parts = argument.strip().split()
-                    if len(parts) > 1:
-                        raise ValueError("Uso: HISTORY_SHOW [seq]")
-                    records = history.show(int(parts[0], 0) if parts else None)
-                    show_history_records(records)
-                    print(f"Mostrados {len(records)} registros; historial conservado")
-                elif action == "HISTORY_DOWNLOAD":
-                    parts = argument.strip().split()
-                    confirm = "--confirm" in parts
-                    parts = [part for part in parts if part != "--confirm"]
-                    start = int(parts.pop(0), 0) if len(parts) == 3 else None
-                    if len(parts) != 2 or parts[0].lower() not in ("csv", "json"):
-                        raise ValueError("Uso: HISTORY_DOWNLOAD [seq] csv|json <ruta> [--confirm]")
-                    records = history.download(Path(parts[1]), parts[0].lower(), start, confirm)
-                    show_history_records(records)
-                    print(f"Exportados {len(records)} registros en {parts[1]}")
-                elif action == "UPLOAD":
-                    if not argument.strip():
-                        raise ValueError("Uso: UPLOAD <ruta .signed.bin>")
-                    ota.upload(Path(argument.strip().strip('"')))
-                elif action == "TEST" and not argument.strip():
-                    ota.test()
-                elif action == "RESET" and not argument.strip():
-                    ota.reset()
-                elif action == "CONFIRM" and not argument.strip():
-                    ota.confirm()
-                elif action == "CONNECT" and not argument.strip():
-                    ota.connect()
-                elif action == "DISCONNECT" and not argument.strip():
-                    ota.disconnect()
-                elif action == "STATUS" and not argument.strip():
-                    print("Bridge:", ota.status_fields())
-                elif action == "STATE" and not argument.strip():
-                    ota.state(ota.ready())
-                elif action == "AUTH" and not argument.strip():
-                    ota.bridge_command("AUTH", ("OK AUTH",))
-                    ota.ensure_diagnostics_subscription()
-                elif action == "ENABLE" and not argument.strip():
-                    ota.bridge_command("ENABLE", ("OK ENABLE_SENT", "OK SMP_ALREADY_READY"))
-                elif action == "DISABLE" and not argument.strip():
-                    ota.disable()
-                elif action == "DISCOVER" and not argument.strip():
-                    ota.bridge_command("DISCOVER", ("OK SMP_READY",))
-                    if not ota.legacy and ota.status_fields()["AUTH"]:
+                with operation_lock:
+                    action, _, argument = command.partition(" ")
+                    action = action.upper()
+                    if action == "SESSION_MARK":
+                        if not session:
+                            raise ValueError("Iniciá la consola con --session-dir")
+                        session.event("manual_marker", argument.strip())
+                    elif action == "HISTORY_AUTO":
+                        if not collector or argument.strip().upper() not in ("ON", "OFF"):
+                            raise ValueError("Uso: HISTORY_AUTO ON|OFF (requiere --session-dir)")
+                        collector.configure(argument.strip().upper() == "ON", collector.interval)
+                    elif action == "HISTORY_INTERVAL":
+                        if not collector:
+                            raise ValueError("Iniciá la consola con --session-dir")
+                        collector.configure(collector.enabled, float(argument.strip()))
+                    elif action == "HISTORY_NOW":
+                        if not collector:
+                            raise ValueError("Iniciá la consola con --session-dir")
+                        print(f"Registros nuevos: {collector.tick(manual=True)}")
+                    elif action == "HISTORY_ENABLE" and not argument.strip():
+                        history.enable()
+                        print("Historial habilitado y suscripto")
+                    elif action == "HISTORY_DISABLE" and not argument.strip():
+                        history.disable()
+                        print("Historial deshabilitado")
+                    elif action == "HISTORY_INFO" and not argument.strip():
+                        print(history.info())
+                    elif action == "HISTORY_REPORT_INFO" and not argument.strip():
+                        print(history.report_info())
+                    elif action == "HISTORY_REPORT_SHOW" and not argument.strip():
+                        meta, records = history.report_show()
+                        print("Informe:", meta)
+                        show_history_records(records)
+                    elif action == "HISTORY_REPORT_DOWNLOAD":
+                        parts = argument.strip().split()
+                        if len(parts) != 2 or parts[0].lower() not in ("csv", "json"):
+                            raise ValueError("Uso: HISTORY_REPORT_DOWNLOAD csv|json <ruta>")
+                        meta, records = history.report_download(Path(parts[1]), parts[0].lower())
+                        print(f"Informe {meta['report_id']} exportado: {len(records)} registros en {parts[1]}")
+                    elif action == "HISTORY_REPORT_CONFIRM" and not argument.strip():
+                        history.report_confirm()
+                        print("Informe persistente confirmado y eliminado")
+                    elif action == "HISTORY_SYNC":
+                        unix = int(argument.strip(), 0) if argument.strip() else None
+                        print("Sincronización registrada:", history.sync(unix))
+                    elif action == "HISTORY_CANCEL" and not argument.strip():
+                        history.cancel()
+                        print("Descarga cancelada")
+                    elif action == "HISTORY_RESET":
+                        if argument.strip():
+                            raise ValueError("Uso: HISTORY_RESET")
+                        answer = input("Escribí HISTORY_RESET para borrar todo el historial diagnóstico: ")
+                        if answer == "HISTORY_RESET":
+                            print("Historial reiniciado:", history.reset())
+                        else:
+                            print("Reset cancelado")
+                    elif action == "HISTORY_CONFIRM":
+                        if not argument.strip():
+                            raise ValueError("Uso: HISTORY_CONFIRM <seq>")
+                        history.confirm(int(argument.strip(), 0))
+                        print("Prefijo confirmado")
+                    elif action == "HISTORY_SHOW":
+                        parts = argument.strip().split()
+                        if len(parts) > 1:
+                            raise ValueError("Uso: HISTORY_SHOW [seq]")
+                        records = history.show(int(parts[0], 0) if parts else None)
+                        show_history_records(records)
+                        print(f"Mostrados {len(records)} registros; historial conservado")
+                    elif action == "HISTORY_DOWNLOAD":
+                        parts = argument.strip().split()
+                        confirm = "--confirm" in parts
+                        parts = [part for part in parts if part != "--confirm"]
+                        start = int(parts.pop(0), 0) if len(parts) == 3 else None
+                        if len(parts) != 2 or parts[0].lower() not in ("csv", "json"):
+                            raise ValueError("Uso: HISTORY_DOWNLOAD [seq] csv|json <ruta> [--confirm]")
+                        records = history.download(Path(parts[1]), parts[0].lower(), start, confirm)
+                        show_history_records(records)
+                        print(f"Exportados {len(records)} registros en {parts[1]}")
+                    elif action == "UPLOAD":
+                        if not argument.strip():
+                            raise ValueError("Uso: UPLOAD <ruta .signed.bin>")
+                        ota.upload(Path(argument.strip().strip('"')))
+                    elif action == "TEST" and not argument.strip():
+                        ota.test()
+                    elif action == "RESET" and not argument.strip():
+                        ota.reset()
+                    elif action == "CONFIRM" and not argument.strip():
+                        ota.confirm()
+                    elif action == "CONNECT" and not argument.strip():
+                        ota.connect()
+                        if session: session.event('connection')
+                        if collector: collector._connected = True
+                    elif action == "DISCONNECT" and not argument.strip():
+                        ota.disconnect()
+                        if session: session.event('disconnection')
+                        if collector: collector._connected, collector._authenticated = False, False
+                    elif action == "STATUS" and not argument.strip():
+                        print("Bridge:", ota.status_fields())
+                    elif action == "STATE" and not argument.strip():
+                        ota.state(ota.ready())
+                    elif action == "AUTH" and not argument.strip():
+                        ota.bridge_command("AUTH", ("OK AUTH",))
                         ota.ensure_diagnostics_subscription()
-                elif action == "LEGACY":
-                    mode = argument.strip().upper()
-                    if mode not in ("ON", "OFF"):
-                        raise ValueError("Uso: LEGACY ON o LEGACY OFF")
-                    ota.set_legacy(mode == "ON")
-                elif action == "MAC":
-                    ota.set_mac(argument)
-                elif action in ("TX_AUTH", "TX_CMD", "TX_NAME"):
-                    name = {"TX_AUTH": "AUTH", "TX_CMD": "CMD", "TX_NAME": "NAME"}[action]
-                    if action == "TX_NAME":
-                        payload = argument.encode("utf-8")
+                        if session: session.event('authentication')
+                        if collector: collector._connected, collector._authenticated = True, True
+                    elif action == "ENABLE" and not argument.strip():
+                        ota.bridge_command("ENABLE", ("OK ENABLE_SENT", "OK SMP_ALREADY_READY"))
+                    elif action == "DISABLE" and not argument.strip():
+                        ota.disable()
+                    elif action == "DISCOVER" and not argument.strip():
+                        ota.bridge_command("DISCOVER", ("OK SMP_READY",))
+                        if not ota.legacy and ota.status_fields()["AUTH"]:
+                            ota.ensure_diagnostics_subscription()
+                    elif action == "LEGACY":
+                        mode = argument.strip().upper()
+                        if mode not in ("ON", "OFF"):
+                            raise ValueError("Uso: LEGACY ON o LEGACY OFF")
+                        ota.set_legacy(mode == "ON")
+                    elif action == "MAC":
+                        ota.set_mac(argument)
+                    elif action in ("TX_AUTH", "TX_CMD", "TX_NAME"):
+                        name = {"TX_AUTH": "AUTH", "TX_CMD": "CMD", "TX_NAME": "NAME"}[action]
+                        if action == "TX_NAME":
+                            payload = argument.encode("utf-8")
+                        else:
+                            hextext = re.sub(r"[\s:\-]", "", argument)
+                            if not hextext or len(hextext) % 2:
+                                raise ValueError(f"Uso: {action.lower()} <hex>")
+                            try:
+                                payload = bytes.fromhex(hextext)
+                            except ValueError as exc:
+                                raise ValueError("Payload hexadecimal inválido") from exc
+                        if not payload:
+                            raise ValueError(f"Uso: {action.lower()} <{'texto' if action == 'TX_NAME' else 'hex'}>")
+                        ota.bridge_command(f"GATT_WRITE {name} {payload.hex().upper()}", (f"OK GATT_WRITE {name}",))
+                        if name == "AUTH":
+                            ota.ensure_diagnostics_subscription()
+                            if session: session.event('authentication')
+                            if collector: collector._connected, collector._authenticated = True, True
+                    elif action in ("READ_NAME", "READ_DIAG"):
+                        if argument.strip():
+                            raise ValueError(f"Uso: {action.lower()}")
+                        name = "NAME" if action == "READ_NAME" else "DIAG"
+                        ota.bridge_command(f"GATT_READ {name}", (f"GATT_VALUE {name} ", f"GATT_VALUE {name} EMPTY"))
+                    elif action.startswith(("SUBSCRIBE_", "UNSUBSCRIBE_")):
+                        verb, _, target = action.partition("_")
+                        name = GATT_SUBSCRIPTIONS.get(target.lower())
+                        if name is None or argument.strip():
+                            raise ValueError(f"Suscripción desconocida: {action.lower()}")
+                        bridge_verb = "GATT_SUB" if verb == "SUBSCRIBE" else "GATT_UNSUB"
+                        ota.bridge_command(f"{bridge_verb} {name}", (f"OK {bridge_verb} {name}",))
                     else:
-                        hextext = re.sub(r"[\s:\-]", "", argument)
-                        if not hextext or len(hextext) % 2:
-                            raise ValueError(f"Uso: {action.lower()} <hex>")
-                        try:
-                            payload = bytes.fromhex(hextext)
-                        except ValueError as exc:
-                            raise ValueError("Payload hexadecimal inválido") from exc
-                    if not payload:
-                        raise ValueError(f"Uso: {action.lower()} <{'texto' if action == 'TX_NAME' else 'hex'}>")
-                    ota.bridge_command(f"GATT_WRITE {name} {payload.hex().upper()}", (f"OK GATT_WRITE {name}",))
-                    if name == "AUTH":
-                        ota.ensure_diagnostics_subscription()
-                elif action in ("READ_NAME", "READ_DIAG"):
-                    if argument.strip():
-                        raise ValueError(f"Uso: {action.lower()}")
-                    name = "NAME" if action == "READ_NAME" else "DIAG"
-                    ota.bridge_command(f"GATT_READ {name}", (f"GATT_VALUE {name} ", f"GATT_VALUE {name} EMPTY"))
-                elif action.startswith(("SUBSCRIBE_", "UNSUBSCRIBE_")):
-                    verb, _, target = action.partition("_")
-                    name = GATT_SUBSCRIPTIONS.get(target.lower())
-                    if name is None or argument.strip():
-                        raise ValueError(f"Suscripción desconocida: {action.lower()}")
-                    bridge_verb = "GATT_SUB" if verb == "SUBSCRIBE" else "GATT_UNSUB"
-                    ota.bridge_command(f"{bridge_verb} {name}", (f"OK {bridge_verb} {name}",))
-                else:
-                    ota.send_line(command)
+                        ota.send_line(command)
             except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)
             except (serial.SerialException,) as exc:
@@ -1229,6 +1333,9 @@ def main() -> int:
         print("\nSaliendo.")
     finally:
         stop.set()
+        auto_worker.join(timeout=2)
+        if session:
+            session.close()
         worker.join(timeout=2)  # readline() tiene timeout=0.2; dejarlo terminar antes de cerrar.
         port.close()
     return 0
