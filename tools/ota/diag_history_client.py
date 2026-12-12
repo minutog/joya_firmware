@@ -262,9 +262,16 @@ def decorate(records: list[dict], references: TimeReferences | None = None) -> l
             item['time_source'] = None
         ctx = item['context']
         item['fsm_name'] = state_name(item['fsm_state'])
-        item['context_description'] = ','.join(name for bit, name in
-            [(1,'rutina'),(2,'emergencia'),(4,'autenticado'),(8,'suspendido')]
-            if ctx & bit) + f'; batería={ {0:"?",1:"normal",2:"nivel1",3:"nivel2"}[(ctx >> 4) & 3]}'
+        # Masks and battery encoding from firmware/include/diag_history.h and
+        # firmware/src/app_state.c. Connection is not encoded in context.
+        active = [name for bit, name in ((0x01, 'rutina pendiente'),
+                  (0x02, 'emergencia activa'), (0x04, 'autenticado'),
+                  (0x08, 'suspendido')) if ctx & bit]
+        active.append('batería=' + {0: 'desconocida', 1: 'normal',
+                                   2: 'nivel 1', 3: 'nivel 2'}[(ctx >> 4) & 3])
+        if ctx & 0xC0:
+            active.append(f'bits reservados=0x{ctx & 0xC0:02X}')
+        item['context_description'] = ', '.join(active)
         item['battery_display'] = None if item['battery_mv'] == 65535 else item['battery_mv']
         item['event_name'] = EVENTS.get(item['event_id'], f'UNKNOWN_{item["event_id"]}')
         item['arguments'] = args_description(item['event_id'], item['arg16'], item['arg32'])

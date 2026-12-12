@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from diag_history_client import HistoryClient, TimeReferences
 from diagnostic_session import DiagnosticSession, HistoryCollector
+from raw_commands import send_raw
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -36,7 +37,7 @@ except ImportError:
     sys.exit("Falta pyserial. Instalalo con: python3 -m pip install pyserial")
 
 
-COMMANDS = ("MAC", "STATUS", "CONNECT", "DISCONNECT", "AUTH", "ENABLE", "DISABLE", "DISCOVER", "LEGACY ON/OFF", "STATE", "UPLOAD", "TEST", "RESET", "CONFIRM", "tx_auth", "tx_cmd", "tx_name", "read_name", "read_diag", "subscribe_cmd/diag/battery/battery_measurement", "unsubscribe_cmd/diag/battery/battery_measurement", "HISTORY_ENABLE", "HISTORY_DISABLE", "HISTORY_INFO", "HISTORY_SYNC [unix]", "HISTORY_SHOW [seq]", "HISTORY_DOWNLOAD [seq] csv|json <ruta> [--confirm]", "HISTORY_CANCEL", "HISTORY_CONFIRM <seq>", "HISTORY_RESET", "HISTORY_REPORT_INFO", "HISTORY_REPORT_SHOW", "HISTORY_REPORT_DOWNLOAD csv|json <ruta>", "HISTORY_REPORT_CONFIRM")
+COMMANDS = ("MAC", "STATUS", "CONNECT", "DISCONNECT", "AUTH", "ENABLE", "DISABLE", "DISCOVER", "LEGACY ON/OFF", "STATE", "UPLOAD", "TEST", "RESET", "CONFIRM", "tx_auth", "tx_cmd", "RAW <hex>", "tx_name", "read_name", "read_diag", "subscribe_cmd/diag/battery/battery_measurement", "unsubscribe_cmd/diag/battery/battery_measurement", "HISTORY_ENABLE", "HISTORY_DISABLE", "HISTORY_INFO", "HISTORY_SYNC [unix]", "HISTORY_SHOW [seq]", "HISTORY_DOWNLOAD [seq] csv|json <ruta> [--confirm]", "HISTORY_CANCEL", "HISTORY_CONFIRM <seq>", "HISTORY_RESET", "HISTORY_REPORT_INFO", "HISTORY_REPORT_SHOW", "HISTORY_REPORT_DOWNLOAD csv|json <ruta>", "HISTORY_REPORT_CONFIRM")
 SMP_OPS = {0: "read request", 1: "read response", 2: "write request", 3: "write response"}
 SMP_GROUPS = {0: "OS", 1: "IMAGE", 2: "STAT", 3: "CONFIG", 4: "LOG", 5: "CRASH", 6: "SPLIT", 7: "RUN", 8: "FS", 9: "SHELL"}
 HEX_TOKEN = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[ :\-]*){2,}(?![0-9A-Fa-f])")
@@ -1098,6 +1099,12 @@ def main(port_factory=None) -> int:
                              events.put(("smp", (op, group, seq, command_id, body))))
     ota = OtaClient(port, events, watch, assembler)
     session = DiagnosticSession(args.session_dir, args.mac or "UNKNOWN") if args.session_dir else None
+    original_show = console.show
+    def show_and_log(line):
+        original_show(line)
+        if session and line.startswith('RX JOYA: '):
+            session.event('raw_rx', line.split(': ', 1)[1].replace(' ', ''))
+    console.show = show_and_log
     class LoggingReferences(TimeReferences):
         def receive_a2(self, payload, received_at):
             boot, uptime = super().receive_a2(payload, received_at)
@@ -1152,6 +1159,7 @@ def main(port_factory=None) -> int:
                       "MAC XX:XX:XX:XX:XX:XX: seleccionar otra Joya; desconecta la sesión BLE actual.")
                 print("UPLOAD <ruta .signed.bin>: cargar y verificar; TEST: marcar prueba; RESET: reiniciar;")
                 print("CONFIRM: confirmar la imagen activa sólo cuando lo decidas.")
+                print("RAW <hex>: escribir bytes exactos a Commands RX; acepta 46, 0x46, 46 01, 0x46 0x01 y 4601.")
                 print("tx_auth <hex>, tx_cmd <hex>: escribir APP_ID o Commands RX; tx_name <texto>: escribir nombre UTF-8.")
                 print("read_name, read_diag: leer nombre o estado de inicialización.")
                 print("subscribe_cmd/diag/battery/battery_measurement: habilitar notificaciones independientes.")
@@ -1165,7 +1173,7 @@ def main(port_factory=None) -> int:
                 print("HISTORY_REPORT_DOWNLOAD csv|json <ruta>: exporta el informe.")
                 print("HISTORY_REPORT_CONFIRM: elimina el informe exportado en esta sesión.")
                 print("SESSION_MARK <texto>, HISTORY_AUTO ON|OFF, HISTORY_INTERVAL <segundos>, HISTORY_NOW.")
-                print("Los comandos adicionales se pasan al firmware tal como se escriben.")
+                print("Los comandos adicionales se pasan al transporte; usá RAW para bytes GATT.")
                 continue
             try:
                 with operation_lock:
@@ -1288,7 +1296,10 @@ def main(port_factory=None) -> int:
                         ota.set_legacy(mode == "ON")
                     elif action == "MAC":
                         ota.set_mac(argument)
-                    elif action in ("TX_AUTH", "TX_CMD", "TX_NAME"):
+                    elif action in ("RAW", "TX_CMD"):
+                        payload = send_raw(ota, argument, session)
+                        print(f"RAW TX {payload.hex().upper()}")
+                    elif action in ("TX_AUTH", "TX_NAME"):
                         name = {"TX_AUTH": "AUTH", "TX_CMD": "CMD", "TX_NAME": "NAME"}[action]
                         if action == "TX_NAME":
                             payload = argument.encode("utf-8")

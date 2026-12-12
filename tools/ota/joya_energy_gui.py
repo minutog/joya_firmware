@@ -19,6 +19,7 @@ from joya_console import OtaClient, SmpAssembler, StateWatch, reader, printable
 from energy_transport import transport_kind, normalize_device, open_transport
 from diag_history_client import HistoryClient, TimeReferences
 from diagnostic_session import DiagnosticSession, HistoryCollector
+from raw_commands import send_raw
 from energy_analysis import PpkMeasurements, Synchronization, enrich_energy, columns
 
 
@@ -70,6 +71,8 @@ class Worker(threading.Thread):
             class Output:
                 def show(_, line):
                     self.signals.message.emit(line)
+                    if self.session and line.startswith('RX JOYA: '):
+                        self.session.event('raw_rx', line.split(': ', 1)[1].replace(' ', ''))
                     if line.startswith('< SCAN '):
                         self.signals.device_found.emit(line.split()[2])
             class References(TimeReferences):
@@ -168,6 +171,9 @@ class Worker(threading.Thread):
                         finally:
                             self.ota_active = False
                             self.signals.ota_busy.emit(False)
+                    elif name == 'raw':
+                        payload = send_raw(ota, args[0], self.session)
+                        self.signals.message.emit(f'RAW TX {payload.hex().upper()}')
                     elif name == 'command':
                         command = args[0].strip()
                         verb, _, arg = command.partition(' ')
@@ -223,7 +229,10 @@ class Worker(threading.Thread):
                         elif verb == 'DISABLE': ota.disable()
                         elif verb == 'DISCOVER': ota.bridge_command('DISCOVER',('OK SMP_READY',))
                         elif verb == 'LEGACY': ota.set_legacy(arg.upper()=='ON')
-                        elif verb in ('TX_AUTH','TX_CMD','TX_NAME'):
+                        elif verb in ('RAW', 'TX_CMD'):
+                            payload = send_raw(ota, arg, self.session)
+                            self.signals.message.emit(f'RAW TX {payload.hex().upper()}')
+                        elif verb in ('TX_AUTH','TX_NAME'):
                             target={'TX_AUTH':'AUTH','TX_CMD':'CMD','TX_NAME':'NAME'}[verb]
                             payload=arg.encode() if target=='NAME' else bytes.fromhex(re.sub(r'[\s:\-]','',arg))
                             ota.bridge_command(f'GATT_WRITE {target} {payload.hex().upper()}',
@@ -319,6 +328,12 @@ class Window(QtWidgets.QMainWindow):
         row.addWidget(self.command)
         button = QtWidgets.QPushButton('Enviar'); row.addWidget(button)
         button.clicked.connect(self.send_command)
+        row = QtWidgets.QHBoxLayout(); c.addLayout(row)
+        self.raw = QtWidgets.QLineEdit(); self.raw.setPlaceholderText('RAW hex: 46, 0x46, 46 01, 0x46 0x01, 4601')
+        row.addWidget(self.raw)
+        raw_button = QtWidgets.QPushButton('Enviar RAW'); row.addWidget(raw_button)
+        raw_button.clicked.connect(self.send_raw)
+        self.raw.returnPressed.connect(self.send_raw)
         self.output = QtWidgets.QPlainTextEdit(); self.output.setReadOnly(True); c.addWidget(self.output)
         o = QtWidgets.QVBoxLayout(ota_tab)
         row = QtWidgets.QHBoxLayout(); o.addLayout(row)
@@ -372,6 +387,8 @@ class Window(QtWidgets.QMainWindow):
             box.currentTextChanged.connect(self.filter_records)
             self.filters.append(box)
         self.table = QtWidgets.QTableWidget(); d.addWidget(self.table)
+        self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.show_raw_record)
         a = QtWidgets.QVBoxLayout(analysis)
         row = QtWidgets.QHBoxLayout(); a.addLayout(row)
         for label, slot in [('Importar PPK CSV',self.import_ppk), ('Importar diagnóstico',self.import_diag),
@@ -415,6 +432,11 @@ class Window(QtWidgets.QMainWindow):
             if ok and answer=='HISTORY_RESET': self.send('history_reset')
         else:
             self.send('command',command)
+    def send_raw(self):
+        if self.ota_transferring:
+            self.log('Esperá a que termine la transferencia OTA')
+            return
+        self.send('raw', self.raw.text())
     def open_port(self):
         if self.worker: return
         if self.kind == 'bridge' and not self.port.text().strip():
@@ -543,10 +565,17 @@ class Window(QtWidgets.QMainWindow):
         keys=('event_name','fsm_name','boot_id')
         rows=[r for r in self.records if all(box.currentText()=='Todos' or str(r.get(key,''))==box.currentText()
                  for box,key in zip(self.filters,keys))]
-        fields=('boot_id','seq','uptime_ms','datetime_utc','event_name','fsm_name','battery_mv','context','arguments')
+        fields=('datetime_utc','event_name','arguments','fsm_name','context_description','battery_display','boot_id','seq','uptime_ms')
         self.table.setColumnCount(len(fields)); self.table.setHorizontalHeaderLabels(fields); self.table.setRowCount(len(rows))
         for i,r in enumerate(rows):
-            for j,key in enumerate(fields): self.table.setItem(i,j,QtWidgets.QTableWidgetItem(str(r.get(key,''))))
+            for j,key in enumerate(fields):
+                item = QtWidgets.QTableWidgetItem(str(r.get(key,'')))
+                item.setToolTip('\n'.join(f'{k}: {v}' for k, v in r.items()))
+                self.table.setItem(i,j,item)
+    def show_raw_record(self, position):
+        item = self.table.itemAt(position)
+        if item is not None:
+            QtWidgets.QMessageBox.information(self, 'Registro completo', item.toolTip())
     def export_diagnostics(self):
         if not self.directory.text().strip(): return
         source=Path(self.directory.text())/'diagnostics.csv'
